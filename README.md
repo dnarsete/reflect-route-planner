@@ -19,27 +19,42 @@ there is no build step.
 
 | File | What it is |
 |---|---|
-| `index.html` | The screens: Stops, Route, Map, Help |
-| `app.js` | Import, geocoding, optimizer, scheduler, exports |
+| `index.html` | The screens: Find, Route, Map, Help |
+| `search.js` | Find: search, live filters, results list, deleting saved accounts |
+| `paste.js` | Website reading, Prollenium, account-file upload (Excel, CSV, JSON) |
+| `app.js` | Geocoding, optimizer, scheduler, Route and Map, exports |
 | `styles.css` | Theme, matched to the Reflect CRM (navy / burnt sienna) |
 | `serve.py` | Local test server on port 5176 |
 
-## The spreadsheet
+## Account files
 
-One row per stop. Headers can be named loosely — `Account Name`, `Street
-Address` and `Phone Number` all get matched automatically, and anything the
-app guesses wrong can be remapped before importing.
+On Find, **Choose a file** takes Excel (.xlsx, .xls), CSV or a JSON brand list.
+Headers can be named loosely: `Account Name`, `Street Address` and `Zip Code`
+all get matched, and a title row above the headers is skipped.
 
 | Column | Required | Notes |
 |---|---|---|
-| Name | no | Falls back to the address |
-| Address | **yes** | Street line; `City` / `State` / `Zip` are joined onto it if present |
+| Name | **yes** | |
+| Address | yes | Street line; or the whole address in one cell, which is split |
+| Suite, City, State, Zip | no | Used when present |
 | Phone | no | Becomes a tap-to-call button |
-| Minutes | no | Time needed at that stop; otherwise the default from the Timing card |
-| Time | no | A fixed appointment, e.g. `11:00` or `2:30 PM` |
-| Notes | no | Shown on the stop card and in the export |
+| Specialty | no | Otherwise guessed from the name |
 
-**Download template** on the Stops tab writes a correctly-shaped file.
+Addresses without coordinates are looked up; any that cannot be found are
+left out and named. **Download template** writes a correctly shaped file.
+
+## Deleting saved accounts
+
+Each saved account in the Find results has a **Delete** button. It removes the
+account from the `candidates` table in Supabase for good (past routes keep
+their own copy of each stop). Supabase only allows it if the table has a
+delete policy; if the button reports that nothing was deleted, run this once
+in the Supabase SQL Editor:
+
+    create policy "Owners can delete their candidates"
+      on public.candidates for delete
+      to authenticated
+      using (owner_id = auth.uid());
 
 ## How the route is chosen
 

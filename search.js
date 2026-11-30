@@ -576,11 +576,63 @@
       (r.conflicts || []).forEach(function (c) { notes.push(c.field + ': "' + c.a + '" vs "' + c.b + '"'); });
       td(notes.join(' — '), notes.length > 1 ? 'warn-text' : 'muted');
 
+      /* Saved accounts can be deleted. A row read off a website this search
+         is not saved yet, so there is nothing to delete: untick it instead. */
+      if (!r.isNew && r.row.id) {
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'icon-btn sm';
+        del.textContent = 'Delete';
+        del.title = 'Delete this account from your saved accounts';
+        del.addEventListener('click', function () { deleteAccount(r, del); });
+        td(del);
+      } else {
+        td('');
+      }
+
       body.appendChild(tr);
     });
 
     $('findCount').textContent = S.results.length +
       (S.results.length === 1 ? ' account found' : ' accounts found');
+  }
+
+  /* ---------------- deleting a saved account ---------------- */
+
+  /* Removes the account from Supabase for good, then from the list and the
+     route. Supabase answers a delete it is not allowed to make with no
+     error and no rows, so the deleted row is asked for back: no row back
+     means nothing was deleted, and the account stays on screen. Past
+     routes keep their own copy of each stop, so they are not affected. */
+  function deleteAccount(r, btn) {
+    var name = r.row.name || 'this account';
+    if (!window.confirm('Delete "' + name + '" from your saved accounts?\n\n' +
+                        'It is removed from Supabase and cannot be undone. Past routes are not affected.')) return;
+    if (!me() || !db()) { msg('Sign in first.', 'err'); return; }
+
+    var id = r.row.id;
+    btn.disabled = true;
+    msg('Deleting "' + name + '"…');
+    db().from('candidates').delete().eq('id', id).select('id')
+      .then(function (res) {
+        if (res && res.error) throw new Error(res.error.message || 'Supabase refused it');
+        if (!res || !res.data || !res.data.length) {
+          throw new Error('Supabase did not delete it. The candidates table needs a delete policy ' +
+                          'for signed-in users (see "Deleting saved accounts" in the README).');
+        }
+        S.all = S.all.filter(function (c) { return c.id !== id; });
+        if (S.pool) S.pool.items = S.pool.items.filter(function (x) { return x.row.id !== id; });
+        S.results = S.results.filter(function (x) { return x.row.id !== id; });
+        $('savedCount').textContent = '(' + S.all.length + ')';
+        render();
+        msg('Deleted "' + name + '".', 'ok');
+        if (S.results.length) scheduleReplan(0);
+        else { window.RP_APP.clearRoute(); routeMsg(''); }
+      })
+      .catch(function (e) {
+        btn.disabled = false;
+        msg('Could not delete "' + name + '": ' + ((e && e.message) || 'unknown error'), 'err');
+      });
   }
 
   /* ---------------- the route follows this list ---------------- */
