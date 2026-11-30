@@ -55,11 +55,25 @@
 
   /* ---------------- anchor ---------------- */
 
+  /* A place typed as a town and ZIP - "Denver, CO 80210" - is really the
+     ZIP. A free-text lookup answers with the town's centre instead (for
+     80210, downtown Denver, four miles north), which shifts every
+     distance and the start of the route. With a ZIP and no street
+     number, ask for the ZIP itself. A full street address is left to the
+     free-text lookup, which places it exactly. */
+  function zipOnly(text) {
+    var zip = (String(text).match(/\b(\d{5})(?:-\d{4})?\b/) || [])[1];
+    return zip && !/^\s*\d+[A-Za-z]?\s+\S/.test(text) ? zip : null;
+  }
+
   function geocodeAnchor(text) {
-    var url = 'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=1&countrycodes=us&q=' +
-              encodeURIComponent(text);
-    return fetch(url, { headers: { 'Accept': 'application/json' } })
-      .then(function (r) { return r.json(); })
+    var base = 'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=1&countrycodes=us&';
+    var zip = zipOnly(text);
+    function ask(query) {
+      return fetch(base + query, { headers: { 'Accept': 'application/json' } }).then(function (r) { return r.json(); });
+    }
+    return (zip ? ask('postalcode=' + zip) : Promise.resolve(null))
+      .then(function (j) { return (j && j.length) ? j : ask('q=' + encodeURIComponent(text)); })
       .then(function (j) {
         if (!j || !j.length) throw new Error('not found');
         var hit = j[0], ad = hit.address || {};

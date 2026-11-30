@@ -164,10 +164,21 @@
 
   function cacheKey(addr) { return String(addr).toLowerCase().replace(/\s+/g, ' ').trim(); }
 
+  /* "Denver, CO 80210" is a ZIP, not a town: a free-text lookup answers
+     with the town's centre (downtown Denver, four miles off). With a ZIP
+     and no street number, look up the ZIP itself. Its cache key is new,
+     so a town centre remembered from before is not reused. */
+  function zipOnly(text) {
+    var zip = (String(text).match(/\b(\d{5})(?:-\d{4})?\b/) || [])[1];
+    return zip && !/^\s*\d+[A-Za-z]?\s+\S/.test(text) ? zip : null;
+  }
+
   function geocodeOSM(addr) {
-    var key = cacheKey(addr);
+    var zip = zipOnly(addr);
+    var key = zip ? 'zip:' + zip : cacheKey(addr);
     if (geoCache[key]) return Promise.resolve(geoCache[key]);
-    var url = NOMINATIM + '?format=jsonv2&limit=1&addressdetails=0&q=' + encodeURIComponent(addr);
+    var url = NOMINATIM + '?format=jsonv2&limit=1&addressdetails=0&countrycodes=us&' +
+              (zip ? 'postalcode=' + zip : 'q=' + encodeURIComponent(addr));
     return fetch(url, { headers: { 'Accept': 'application/json' } })
       .then(function (r) { if (!r.ok) throw new Error('lookup failed (' + r.status + ')'); return r.json(); })
       .then(function (j) {
