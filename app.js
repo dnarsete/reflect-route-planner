@@ -850,14 +850,14 @@
   }
 
   /* ============================ render route ============================ */
-  /* What Google Maps is given for a stop. Bare coordinates make Google
-     label the stop with whatever business sits nearest ("Parking lot",
-     the practice next door), so the driver sees the wrong name. The
-     business name with its street address resolves to the practice
-     itself; coordinates are the fallback when there is no address. */
+  /* What Google Maps is given for a stop: its street address. Bare
+     coordinates make Google label the stop with whatever business sits
+     nearest ("Parking lot", the practice next door). Adding the business
+     name helps only when Google knows the business - when it does not,
+     Google answers "can't find" and drops the whole link. The address
+     alone always resolves. Coordinates are the fallback with no address. */
   function placeText(name, address, lat, lng) {
-    if (address) return [name, address].filter(Boolean).join(', ');
-    return lat + ',' + lng;
+    return address || (lat + ',' + lng);
   }
 
   function navButtons(stop) {

@@ -367,7 +367,17 @@
       return Promise.all([siteWork, proWork]).then(function (both) {
         var out = both[0];
         var pro = both[1];
-        if (pro && pro.rows) out.sets.push(pro);
+        if (pro && pro.rows) {
+          /* Prollenium's pins do not always match the address it lists:
+             Specialty Dripps is pinned 1.4 mi from 80210 with a Highlands
+             Ranch address 12 mi away. The address is what the rep drives
+             to, so the pin is set aside and the address looked up, the
+             same as a row read off a website. */
+          pro.rows.forEach(function (r) {
+            if (r.street && (r.city || r.zip)) { r.lat = null; r.lng = null; }
+          });
+          out.sets.push(pro);
+        }
         else if (pro && pro.error) out.notes.push(pro.error);
         return out;
       });

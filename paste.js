@@ -192,11 +192,20 @@
     };
   }
 
+  /* The first two words of a name: enough to see that "Beauty Blade
+     Plastic Ssurgery" and "Beauty Blade Plastic Surgery" are one practice,
+     without merging two businesses that share a building. */
+  function nameStem(n) { return normName(n).split(' ').slice(0, 2).join(' '); }
+
   function sameRow(a, b) {
     var ka = keys(a), kb = keys(b);
     if (ka.phone && ka.phone === kb.phone) return 'phone';
     if (ka.addr !== '||' && ka.addr === kb.addr) return 'address';
     if (normName(a.name) && ka.name === kb.name) return 'name';
+    /* "425 South Cherry street Ste 160" and "425 S Cherry St Suite 160":
+       same number and ZIP, and the same practice by name */
+    if (streetNum(a.street) && ka.addrNoSuite === kb.addrNoSuite &&
+        nameStem(a.name).indexOf(' ') > 0 && nameStem(a.name) === nameStem(b.name)) return 'address';
     return null;
   }
 
