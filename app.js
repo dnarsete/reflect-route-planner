@@ -850,14 +850,27 @@
   }
 
   /* ============================ render route ============================ */
-  function navButtons(lat, lng, label, phone) {
-    var q = encodeURIComponent(lat + ',' + lng);
+  /* What Google Maps is given for a stop. Bare coordinates make Google
+     label the stop with whatever business sits nearest ("Parking lot",
+     the practice next door), so the driver sees the wrong name. The
+     business name with its street address resolves to the practice
+     itself; coordinates are the fallback when there is no address. */
+  function placeText(name, address, lat, lng) {
+    if (address) return [name, address].filter(Boolean).join(', ');
+    return lat + ',' + lng;
+  }
+
+  function navButtons(stop) {
+    var ll = encodeURIComponent(stop.lat + ',' + stop.lng);
+    var g = encodeURIComponent(placeText(stop.name, stop.address, stop.lat, stop.lng));
+    var a = encodeURIComponent(stop.address || (stop.lat + ',' + stop.lng));
+    var phone = stop.phone;
     var out = '<a class="icon-btn sm" target="_blank" rel="noopener" ' +
-      'href="https://www.google.com/maps/dir/?api=1&destination=' + q + '&travelmode=driving">Google Maps</a>' +
+      'href="https://www.google.com/maps/dir/?api=1&destination=' + g + '&travelmode=driving">Google Maps</a>' +
       '<a class="icon-btn sm" target="_blank" rel="noopener" ' +
-      'href="https://www.waze.com/ul?ll=' + q + '&navigate=yes">Waze</a>' +
+      'href="https://www.waze.com/ul?ll=' + ll + '&navigate=yes">Waze</a>' +
       '<a class="icon-btn sm" target="_blank" rel="noopener" ' +
-      'href="https://maps.apple.com/?daddr=' + q + '&dirflg=d">Apple Maps</a>';
+      'href="https://maps.apple.com/?daddr=' + a + '&dirflg=d">Apple Maps</a>';
     if (phone) {
       out += '<a class="icon-btn sm" href="tel:' + esc(String(phone).replace(/[^\d+]/g, '')) + '">Call</a>';
     }
@@ -923,7 +936,7 @@
           '<div class="ad">' + esc(it.stop.address) +
             (it.stop.phone ? ' &middot; ' + esc(it.stop.phone) : '') + '</div>' +
           '<div class="meta">' + pills.join('') + '</div>' +
-          '<div class="acts">' + navButtons(it.stop.lat, it.stop.lng, it.stop.name, it.stop.phone) + '</div>' +
+          '<div class="acts">' + navButtons(it.stop) + '</div>' +
         '</div>' +
         '<div class="time-col">' +
           '<div class="t">' + fmtTime(it.arrive) + '</div>' +
@@ -969,20 +982,26 @@
   function gmapsChunks() {
     var r = state.route; if (!r) return [];
     var e = routeEnds(r);
-    var pts = [{ lat: e.startLat, lng: e.startLng }]
-      .concat(r.items.map(function (it) { return { lat: it.stop.lat, lng: it.stop.lng }; }))
-      .concat([{ lat: r.pts[r.pts.length - 1].lat, lng: r.pts[r.pts.length - 1].lng }]);
+    /* The start and end go as typed ("Denver, CO 80210" lands in that ZIP),
+       unless they were a GPS fix, which has no words to give. */
+    function end(label, lat, lng) {
+      return (label && !/^current location$/i.test(label)) ? label : lat + ',' + lng;
+    }
+    var last = r.pts[r.pts.length - 1];
+    var pts = [end(e.startAddr, e.startLat, e.startLng)]
+      .concat(r.items.map(function (it) { return placeText(it.stop.name, it.stop.address, it.stop.lat, it.stop.lng); }))
+      .concat([e.roundTrip ? end(e.startAddr, e.startLat, e.startLng) : end(e.endAddr, last.lat, last.lng)]);
 
     var urls = [], i = 0;
     while (i < pts.length - 1) {
       var slice = pts.slice(i, i + 10);
       var origin = slice[0], dest = slice[slice.length - 1], mid = slice.slice(1, -1);
       var u = 'https://www.google.com/maps/dir/?api=1&travelmode=driving' +
-        '&origin=' + encodeURIComponent(origin.lat + ',' + origin.lng) +
-        '&destination=' + encodeURIComponent(dest.lat + ',' + dest.lng);
+        '&origin=' + encodeURIComponent(origin) +
+        '&destination=' + encodeURIComponent(dest);
       if (mid.length) {
         u += '&waypoints=' + mid.map(function (p) {
-          return encodeURIComponent(p.lat + ',' + p.lng);
+          return encodeURIComponent(p.replace(/\|/g, ' '));   // | separates waypoints
         }).join('%7C');
       }
       urls.push(u);
