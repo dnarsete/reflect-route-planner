@@ -16,7 +16,10 @@
     anchor: null,     /* {label, lat, lng, precise} */
     all: [],          /* saved candidates */
     excl: [],         /* chain name patterns */
-    results: []       /* what is on screen: {row, isNew, dist, sources, conflicts, flagged} */
+    results: [],      /* what is on screen: {row, isNew, dist, sources, conflicts, flagged, off} */
+    pool: null        /* everything the last search fetched, before the filters:
+                         {items, radius, remote, notes}. The filters in step 1
+                         are applied to this, so changing one is instant. */
   };
 
   var TIER = { 1: 'Esthetician', 2: 'RN', 3: 'NP / PA-C', 4: 'MD / DO' };
@@ -85,7 +88,7 @@
       S.anchor = { label: 'Current location', lat: pos.coords.latitude, lng: pos.coords.longitude, precise: true };
       $('findAnchor').value = 'Current location';
       msg('Anchored on your current location.', 'ok');
-      scheduleReplan();                          // the day now starts here
+      if (S.pool) runSearch();                   // every distance changed: search from here
     }, function () { msg('Could not get your location. Type an address instead.', 'err'); },
     { enableHighAccuracy: true, timeout: 10000 });
   }
@@ -316,6 +319,7 @@
 
   function runSearch() {
     var btn = $('btnFindSearch');
+    if (S.searching) { S.searchAgain = true; return; }   // finish this one, then search again
     /* the anchor text drives the directories' own search URLs */
     var jobs = window.RP_SITES
       ? window.RP_SITES.gather({ location: clean($('findAnchor').value),
@@ -329,6 +333,7 @@
     }
 
     btn.disabled = true;
+    S.searching = true;
     msg('Looking up that location…');
 
     ensureAnchor().then(function (a) {
@@ -356,11 +361,13 @@
       var p = params(), out = [];
       var pendingGeo = [], mergedSets = null, notes = fetched.notes;
 
+      /* Every saved account goes into the pool with its distance, filters
+         or not: the filters are applied afterwards, so loosening one later
+         brings accounts back without searching again. */
       if (wantSaved) {
         S.all.forEach(function (c) {
           if (typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
           var d = miles(S.anchor, c);
-          if (!passes(c, p, d)) return;
           out.push({ row: c, isNew: false, dist: d, sources: [c.source || 'saved'], conflicts: [], flagged: '' });
         });
       }
@@ -386,7 +393,6 @@
         (stage.merged || []).forEach(function (m) {
           if (m.match) return;                        /* already saved - the saved copy is listed */
           var d = (typeof m.row.lat === 'number') ? miles(S.anchor, m.row) : null;
-          if (!passes(m.row, p, d)) return;
           out.push({
             row: m.row, isNew: true, dist: d,
             sources: m.sources, conflicts: m.conflicts || [], flagged: m.flagged || ''
@@ -398,22 +404,92 @@
         if (b.dist == null) return -1;
         return a.dist - b.dist;
       });
-      S.results = out;
-      render();
-      if (out.length) scheduleReplan(0);
-      else { window.RP_APP.clearRoute(); routeMsg(''); }
-
-      var nNew = out.filter(function (x) { return x.isNew; }).length;
-      var dayCap = parseInt($('findMaxStops').value, 10) || 15;
-      var parts = [out.length + (out.length === 1 ? ' account' : ' accounts')];
-      if (out.length > dayCap) parts.push('a route takes the ' + dayCap + ' closest');
-      if (nNew) parts.push(nNew + ' new from websites');
-      if (notes.length) parts.push(notes.join(' · '));
-        msg(parts.join(' — '), notes.length ? 'warn' : 'ok');
+      /* A search that re-ran because a setting changed keeps your ticks:
+         an account you unticked stays unticked if it turns up again. */
+      if (S.pool) {
+        var wasOff = {};
+        S.pool.items.forEach(function (r) { if (r.off) wasOff[rowKey(r)] = true; });
+        out.forEach(function (r) { if (wasOff[rowKey(r)]) r.off = true; });
+      }
+      S.pool = {
+        items: out,
+        radius: p.radius,                        // how far out the websites were searched
+        remote: jobs.length > 0 || !!wantPro,    // whether anything came from outside
+        notes: notes
+      };
+      applyFilters();
       });
     }).catch(function (e) {
       msg((e && e.message) || 'Something went wrong.', 'err');
-    }).then(function () { btn.disabled = false; });
+    }).then(function () {
+      btn.disabled = false;
+      S.searching = false;
+      if (S.searchAgain) { S.searchAgain = false; runSearch(); }   // a change came in meanwhile
+    });
+  }
+
+  /* ---------------- filters, live ---------------- */
+
+  /* Radius, licence, specialty, chains and the open-that-day check are
+     applied to what the last search fetched, so changing one updates the
+     list at once - and the route follows, the same as unticking a row.
+     Accounts the filters hide keep their tick, so loosening a filter
+     brings them back as they were. */
+  function applyFilters() {
+    if (!S.pool) return;
+    var p = params();
+    S.results = S.pool.items.filter(function (r) { return passes(r.row, p, r.dist); });
+    render();
+
+    var out = S.results, notes = S.pool.notes || [];
+    var nNew = out.filter(function (x) { return x.isNew; }).length;
+    var dayCap = parseInt($('findMaxStops').value, 10) || 15;
+    var parts = [out.length + (out.length === 1 ? ' account' : ' accounts')];
+    /* Only accounts within reach count as hidden: the far side of the
+       state is not "hidden", it is just not near here. */
+    var hidden = S.pool.items.filter(function (r) {
+      return (r.dist == null || r.dist <= p.radius) && !passes(r.row, p, r.dist);
+    }).length;
+    if (hidden) parts.push(hidden + ' hidden by the filters');
+    if (out.length > dayCap) parts.push('a route takes the ' + dayCap + ' closest');
+    if (nNew) parts.push(nNew + ' new from websites');
+    if (notes.length) parts.push(notes.join(' · '));
+    var lead = S.loadNote ? S.loadNote + ' ' : '';
+    S.loadNote = '';
+    msg(lead + parts.join(' — '), notes.length || /left out/.test(lead) ? 'warn' : 'ok');
+
+    if (out.length) scheduleReplan(0);       // nothing ticked? the planner empties the day
+    else { window.RP_APP.clearRoute(); routeMsg(''); }
+  }
+
+  /* The same account across two searches: saved ones by id, the rest by
+     name and ZIP. Used to keep what you unticked when the search re-runs. */
+  function rowKey(r) {
+    return r.row.id ? 'id:' + r.row.id
+                    : 'n:' + clean(r.row.name).toLowerCase() + '|' + (r.row.zip || '');
+  }
+
+  /* A filter changed. Most of the time that is a quick re-filter. Two
+     things need the search itself run again: a radius wider than the one
+     the websites were searched with (there may be accounts out there that
+     were never fetched), and a new "Search around" (every distance
+     changes). Those run on their own, after a short pause so typing or
+     stepping through radius values runs one search, not several. */
+  var researchTimer = null;
+
+  function filtersChanged(e) {
+    if (!S.pool) return;                         // nothing searched yet: settings wait for Find accounts
+    var id = e && e.target && e.target.id;
+    var p = params();
+    var anchorMoved = id === 'findAnchor';
+    var reachGrew = p.radius > S.pool.radius && S.pool.remote;
+    if (anchorMoved || reachGrew) {
+      msg(anchorMoved ? 'Searching around the new place…' : 'Searching further out…');
+      clearTimeout(researchTimer);
+      researchTimer = setTimeout(function () { runSearch(); }, 600);
+      return;
+    }
+    applyFilters();
   }
 
   /* ---------------- results ---------------- */
@@ -447,9 +523,9 @@
       }
 
       var cb = document.createElement('input');
-      cb.type = 'checkbox'; cb.checked = true;
+      cb.type = 'checkbox'; cb.checked = !r.off;
       cb.setAttribute('data-idx', String(idx));
-      cb.addEventListener('change', function () { scheduleReplan(); });
+      cb.addEventListener('change', function () { r.off = !cb.checked; scheduleReplan(); });
       td(cb);
 
       td(r.dist == null ? '—' : r.dist.toFixed(1));
@@ -507,10 +583,7 @@
   }
 
   function picked() {
-    var out = [];
-    Array.prototype.slice.call(document.querySelectorAll('#findBody input[type=checkbox]:checked'))
-      .forEach(function (cb) { out.push(S.results[parseInt(cb.getAttribute('data-idx'), 10)]); });
-    return out;
+    return S.results.filter(function (r) { return !r.off; });
   }
 
   function planFromFind() {
@@ -725,10 +798,6 @@
     msg('Exported ' + rows.length + ' accounts.', 'ok');
   }
 
-  function searchChanged() {
-    if (S.results.length) msg('Search settings changed. Press Find accounts to update the list.', 'warn');
-  }
-
   /* ---------------- wiring ---------------- */
 
   function boot() {
@@ -745,23 +814,24 @@
     });
 
     $('btnFindAll').addEventListener('click', function () {
-      var boxes = document.querySelectorAll('#findBody input[type=checkbox]');
-      var anyOff = Array.prototype.slice.call(boxes).some(function (b) { return !b.checked; });
-      Array.prototype.slice.call(boxes).forEach(function (b) { b.checked = anyOff; });
+      var anyOff = S.results.some(function (r) { return r.off; });
+      S.results.forEach(function (r) { r.off = !anyOff; });
+      Array.prototype.slice.call(document.querySelectorAll('#findBody input[type=checkbox]'))
+        .forEach(function (b) { b.checked = anyOff; });
       scheduleReplan();
     });
 
     /* Route settings re-plan the day straight away. */
-    ['findStartTime', 'findMaxStops', 'findEndMode', 'findEndAddr', 'findAnchor'].forEach(function (id) {
+    ['findStartTime', 'findMaxStops', 'findEndMode', 'findEndAddr'].forEach(function (id) {
       $(id).addEventListener('change', function () { scheduleReplan(); });
     });
 
-    /* Search settings change which accounts exist at all, so they need a
-       fresh search rather than a re-plan. Say so instead of guessing. */
+    /* Search settings change which accounts are on the list; the list
+       updates on its own, and the route follows it. */
     ['findAnchor', 'findRadius', 'findTier', 'findDay', 'findChains', 'findOpen'].forEach(function (id) {
-      $(id).addEventListener('change', searchChanged);
+      $(id).addEventListener('change', filtersChanged);
     });
-    $('findSpecs').addEventListener('change', searchChanged);
+    $('findSpecs').addEventListener('change', filtersChanged);
 
     $('findAnchor').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); runSearch(); }
@@ -769,6 +839,18 @@
 
     window.RP_FIND = {
       replan: function () { scheduleReplan(); },
+      geocodeAll: geocodeAll,
+      /* After an account file loads: search with saved accounts on, so the
+         new accounts land on the list and in the route straight away. */
+      searchSaved: function (note) {
+        $('useSaved').checked = true;
+        if (!clean($('findAnchor').value)) {
+          msg(note + ' Type where to search around, then press Find accounts to see them.', 'ok');
+          return;
+        }
+        S.loadNote = note;
+        runSearch();                             // your unticks carry over to the new list
+      },
       all: function () { return S.all; },
       reload: function () { return loadAll().then(render); }
     };

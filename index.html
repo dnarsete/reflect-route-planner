@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#14181c">
 <title>Reflect Route Planner</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=20261126a">
+<link rel="stylesheet" href="styles.css?v=20261201a">
 </head>
 <body>
 <div id="authGate" class="auth-gate hide">
@@ -234,11 +234,17 @@
         <div class="src-file">
           <label>Or upload an account file</label>
           <p class="hint" style="margin:4px 0 8px">
-            A brand list in JSON. Names, addresses, phones and coordinates come across;
-            specialty is guessed from the business name.
+            Excel (.xlsx, .xls), CSV or a JSON brand list. It needs a Name column; Address, Suite,
+            City, State, Zip, Phone and Specialty come across if they are there, and addresses
+            without coordinates are looked up. The accounts are saved to your list and, if
+            Search around is set, searched straight away.
           </p>
-          <button class="icon-btn sm" id="btnBrandBrowse" type="button">Choose a file</button>
-          <input type="file" id="brandFile" class="sr-only" accept=".json,application/json">
+          <div class="row wrap">
+            <button class="icon-btn sm" id="btnBrandBrowse" type="button">Choose a file</button>
+            <button class="icon-btn sm" id="btnAcctTemplate" type="button">Download template</button>
+          </div>
+          <input type="file" id="brandFile" class="sr-only"
+                 accept=".xlsx,.xlsm,.xls,.csv,.json,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel">
         </div>
 
         <div class="row wrap" style="margin-top:16px">
@@ -344,8 +350,10 @@
         </p>
         <p class="note" style="margin-top:10px">
           <strong>2. Find accounts.</strong> Pick where to look &mdash; your saved accounts, the
-          Prollenium directory, websites, or an account file &mdash; and press
-          <strong>Find accounts</strong>.
+          Prollenium directory, websites, or an account file (Excel, CSV or JSON) &mdash; and press
+          <strong>Find accounts</strong>. Change the radius, licence, specialty, chains or day
+          afterwards and the list updates on its own; a wider radius or a new place searches again
+          by itself.
         </p>
         <p class="note" style="margin-top:10px">
           <strong>3. The route builds itself.</strong> Every ticked account goes into the day,
@@ -394,10 +402,10 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.0/dist/umd/supabase.js"></script>
-<script src="config.js?v=20261126a"></script>
-<script src="auth.js?v=20261126a"></script>
-<script src="app.js?v=20261126a"></script>
-<script src="search.js?v=20261126a"></script>
-<script src="paste.js?v=20261126a"></script>
+<script src="config.js?v=20261201a"></script>
+<script src="auth.js?v=20261201a"></script>
+<script src="app.js?v=20261201a"></script>
+<script src="search.js?v=20261201a"></script>
+<script src="paste.js?v=20261201a"></script>
 </body>
 </html>
