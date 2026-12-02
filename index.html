@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#14181c">
 <title>Reflect Route Planner</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=20261201f">
+<link rel="stylesheet" href="styles.css?v=20261202a">
 </head>
 <body>
 <div id="authGate" class="auth-gate hide">
@@ -204,6 +204,18 @@
         <div class="check">
           <input type="checkbox" id="useSaved" checked>
           <label for="useSaved">My saved accounts <span class="note" id="savedCount"></span></label>
+          <button class="icon-btn sm manage" id="btnManageSaved" type="button">Manage</button>
+        </div>
+        <!-- Every saved account, so one can be deleted without searching for it first -->
+        <div id="savedPanel" class="saved-panel hide">
+          <input id="savedFilter" placeholder="Filter by name, street, city or ZIP" autocomplete="off">
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Account</th><th>Address</th><th style="width:150px">Source</th><th style="width:80px"></th></tr></thead>
+              <tbody id="savedBody"></tbody>
+            </table>
+          </div>
+          <p class="note" id="savedNote" style="margin-top:6px"></p>
         </div>
 
         <div class="check">
@@ -261,7 +273,7 @@
             <button class="icon-btn sm ghost" id="btnFindAll">Select all / none</button>
             <button class="icon-btn sm" id="btnFindExport">Export to Excel</button>
             <button class="icon-btn sm" id="btnFindExcel">Download Excel</button>
-            <button class="icon-btn sm primary" id="btnFindView">View route</button>
+            <button class="icon-btn sm primary" id="btnFindView" disabled title="Find accounts first: the route is built from the ticked ones">View route</button>
           </div>
         </div>
         <p class="note" id="findRouteMsg" style="margin-top:10px"></p>
@@ -403,10 +415,10 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.0/dist/umd/supabase.js"></script>
-<script src="config.js?v=20261201f"></script>
-<script src="auth.js?v=20261201f"></script>
-<script src="app.js?v=20261201f"></script>
-<script src="search.js?v=20261201f"></script>
-<script src="paste.js?v=20261201f"></script>
+<script src="config.js?v=20261202a"></script>
+<script src="auth.js?v=20261202a"></script>
+<script src="app.js?v=20261202a"></script>
+<script src="search.js?v=20261202a"></script>
+<script src="paste.js?v=20261202a"></script>
 </body>
 </html>

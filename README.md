@@ -45,8 +45,10 @@ left out and named. **Download template** writes a correctly shaped file.
 
 ## Deleting saved accounts
 
-Each saved account in the Find results has a **Delete** button. It removes the
-account from the `candidates` table in Supabase for good (past routes keep
+**Manage**, next to "My saved accounts" on Find, lists every saved account with
+a filter box, no search needed. Each one there, and each saved account in the
+Find results, has a **Delete** button. It removes the account from the
+`candidates` table in Supabase for good (past routes keep
 their own copy of each stop). Supabase only allows it if the table has a
 delete policy; if the button reports that nothing was deleted, run this once
 in the Supabase SQL Editor:

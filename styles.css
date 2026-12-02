@@ -259,6 +259,16 @@ tr.row-warn td { background: rgba(245, 158, 11, .08); }
 .warn-text { color: var(--warn); }
 .src-slot input[type=url] { margin-top: 6px; }
 .note.warn { color: var(--warn); }
+/* Find's messages: errors in red, done in green, so a refusal is noticed */
+.note.err { color: #ff9b91; }
+.note.ok  { color: #6ee7a8; }
+input.invalid { border-color: #ef4444 !important; box-shadow: 0 0 0 3px rgba(239, 68, 68, .25); }
+button:disabled, .icon-btn:disabled { opacity: .45; cursor: not-allowed; }
+/* Saved accounts manager */
+.check .icon-btn.sm.manage { margin-left: 10px; }
+.saved-panel { margin: 4px 0 14px; }
+.saved-panel table { min-width: 560px; }
+.saved-panel .table-wrap { max-height: 360px; overflow-y: auto; margin-top: 8px; }
 .name-edit {
   width: 100%; min-width: 150px; padding: 5px 8px;
   font-size: .85rem; border-radius: 8px;

@@ -117,6 +117,7 @@
       .then(function (res) {
         S.all = (res && res.data) ? res.data : [];
         $('savedCount').textContent = '(' + S.all.length + ')';
+        renderSaved();
         return db().from('exclusions').select('name_pattern');
       })
       .then(function (res) {
@@ -345,6 +346,16 @@
     if (!wantSaved && !jobs.length && !wantPro) {
       msg('Pick somewhere to look — your saved accounts, Prollenium, or a website.', 'err'); return;
     }
+    /* Nothing typed and no GPS fix: point at the box, not just a line of
+       text under the button that is easy to miss. */
+    if (!clean($('findAnchor').value) && !(S.anchor && S.anchor.label === 'Current location')) {
+      var box = $('findAnchor');
+      box.classList.add('invalid');
+      box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      box.focus();
+      msg('Type where you want to search, or use your current location.', 'err');
+      return;
+    }
 
     btn.disabled = true;
     S.searching = true;
@@ -483,7 +494,7 @@
     msg(lead + parts.join(' — '), notes.length || /left out/.test(lead) ? 'warn' : 'ok');
 
     if (out.length) scheduleReplan(0);       // nothing ticked? the planner empties the day
-    else { window.RP_APP.clearRoute(); routeMsg(''); }
+    else { window.RP_APP.clearRoute(); routeMsg(''); setViewRoute(false); }
   }
 
   /* The same account across two searches: saved ones by id, the rest by
@@ -597,22 +608,22 @@
       (S.results.length === 1 ? ' account found' : ' accounts found');
   }
 
-  /* ---------------- deleting a saved account ---------------- */
+  /* ---------------- saved accounts: list and delete ---------------- */
 
-  /* Removes the account from Supabase for good, then from the list and the
-     route. Supabase answers a delete it is not allowed to make with no
-     error and no rows, so the deleted row is asked for back: no row back
-     means nothing was deleted, and the account stays on screen. Past
+  /* Removes the account from Supabase for good, then from the list, the
+     manager and the route. Supabase answers a delete it is not allowed to
+     make with no error and no rows, so the deleted row is asked for back:
+     no row back means nothing was deleted, and the account stays. Past
      routes keep their own copy of each stop, so they are not affected. */
-  function deleteAccount(r, btn) {
-    var name = r.row.name || 'this account';
+  function deleteSaved(id, name, btn, say) {
+    name = name || 'this account';
+    say = say || msg;
     if (!window.confirm('Delete "' + name + '" from your saved accounts?\n\n' +
                         'It is removed from Supabase and cannot be undone. Past routes are not affected.')) return;
-    if (!me() || !db()) { msg('Sign in first.', 'err'); return; }
+    if (!me() || !db()) { say('Sign in first.', 'err'); return; }
 
-    var id = r.row.id;
-    btn.disabled = true;
-    msg('Deleting "' + name + '"…');
+    if (btn) btn.disabled = true;
+    say('Deleting "' + name + '"…');
     db().from('candidates').delete().eq('id', id).select('id')
       .then(function (res) {
         if (res && res.error) throw new Error(res.error.message || 'Supabase refused it');
@@ -621,18 +632,75 @@
                           'for signed-in users (see "Deleting saved accounts" in the README).');
         }
         S.all = S.all.filter(function (c) { return c.id !== id; });
+        $('savedCount').textContent = '(' + S.all.length + ')';
+        renderSaved();
+        var onList = S.results.some(function (x) { return x.row.id === id; });
         if (S.pool) S.pool.items = S.pool.items.filter(function (x) { return x.row.id !== id; });
         S.results = S.results.filter(function (x) { return x.row.id !== id; });
-        $('savedCount').textContent = '(' + S.all.length + ')';
-        render();
-        msg('Deleted "' + name + '".', 'ok');
-        if (S.results.length) scheduleReplan(0);
-        else { window.RP_APP.clearRoute(); routeMsg(''); }
+        say('Deleted "' + name + '".', 'ok');
+        if (onList) {
+          render();
+          if (S.results.length) scheduleReplan(0);
+          else { window.RP_APP.clearRoute(); routeMsg(''); setViewRoute(false); }
+        }
       })
       .catch(function (e) {
-        btn.disabled = false;
-        msg('Could not delete "' + name + '": ' + ((e && e.message) || 'unknown error'), 'err');
+        if (btn) btn.disabled = false;
+        say('Could not delete "' + name + '": ' + ((e && e.message) || 'unknown error'), 'err');
       });
+  }
+
+  function deleteAccount(r, btn) { deleteSaved(r.row.id, r.row.name, btn); }
+
+  /* Every saved account, filtered as you type, each with Delete. Lets a
+     wrong or unwanted account go without searching around it first. */
+  function savedNote(text, kind) {
+    var el = $('savedNote');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'note' + (kind ? ' ' + kind : '');
+  }
+
+  function renderSaved() {
+    var body = $('savedBody');
+    if (!body || $('savedPanel').classList.contains('hide')) return;
+    var q = clean($('savedFilter').value).toLowerCase();
+    var list = S.all.filter(function (c) {
+      if (!q) return true;
+      return [c.name, c.street, c.city, c.zip].join(' ').toLowerCase().indexOf(q) >= 0;
+    }).sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || '')); });
+
+    body.innerHTML = '';
+    list.forEach(function (c) {
+      var tr = document.createElement('tr');
+      function td(t, cls) {
+        var cell = document.createElement('td');
+        if (cls) cell.className = cls;
+        if (t instanceof Node) cell.appendChild(t); else cell.textContent = t;
+        tr.appendChild(cell);
+      }
+      td(c.name || '(no name)');
+      td(fullAddress(c));
+      td(c.source || 'saved', 'muted');
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'icon-btn sm';
+      del.textContent = 'Delete';
+      del.addEventListener('click', function () { deleteSaved(c.id, c.name, del, savedNote); });
+      td(del);
+      body.appendChild(tr);
+    });
+    if (!S.all.length) savedNote('No saved accounts yet. Upload a file or find accounts on websites to add some.');
+    else if (!list.length) savedNote('No saved account matches "' + q + '".');
+    else if (!/^(Deleted|Deleting|Could not)/.test($('savedNote').textContent)) {
+      savedNote(q ? list.length + ' of ' + S.all.length + ' saved accounts' : S.all.length + ' saved accounts');
+    }
+  }
+
+  /* View route only does something once there is a route. */
+  function setViewRoute(on) {
+    var b = $('btnFindView');
+    if (b) b.disabled = !on;
   }
 
   /* ---------------- the route follows this list ---------------- */
@@ -668,6 +736,7 @@
 
     if (!day.length) {
       app.clearRoute();
+      setViewRoute(false);
       routeMsg('No accounts ticked, so there is no route. Tick accounts to plan one.', 'warn');
       return;
     }
@@ -736,6 +805,7 @@
     }).then(function (res) {
       if (!res || res.superseded) return;        // a newer change is already being planned
       if (!res.ok) { routeMsg('Route not updated: ' + res.error, 'err'); return; }
+      setViewRoute(true);
       var r = res.route;
       var n = r.items.length;
       var mins = Math.round(r.finishMin) % 1440, h = Math.floor(mins / 60), m = mins % 60;
@@ -882,6 +952,14 @@
     $('btnFindLocate').addEventListener('click', useMyLocation);
     $('btnFindSearch').addEventListener('click', runSearch);
     $('btnFindView').addEventListener('click', function () { window.RP_APP.showTab('route'); });
+    $('findAnchor').addEventListener('input', function () { $('findAnchor').classList.remove('invalid'); });
+    $('btnManageSaved').addEventListener('click', function () {
+      var panel = $('savedPanel'), open = panel.classList.toggle('hide') === false;
+      $('btnManageSaved').textContent = open ? 'Close' : 'Manage';
+      savedNote('');
+      if (open) { renderSaved(); $('savedFilter').focus(); }
+    });
+    $('savedFilter').addEventListener('input', function () { savedNote(''); renderSaved(); });
     $('btnFindExport').addEventListener('click', exportExcel);
     $('btnFindExcel').addEventListener('click', exportFound);
 
