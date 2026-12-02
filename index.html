@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#14181c">
 <title>Reflect Route Planner</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=20261202a">
+<link rel="stylesheet" href="styles.css?v=20261202b">
 </head>
 <body>
 <div id="authGate" class="auth-gate hide">
@@ -77,6 +77,16 @@
         <div id="findEndWrap" class="hide" style="margin-top:8px">
           <label for="findEndAddr">Ending point</label>
           <input id="findEndAddr" placeholder="Home, hotel, or the far side of the day" autocomplete="off">
+        </div>
+
+        <div style="margin-top:10px">
+          <label for="findOrder">Order the day</label>
+          <select id="findOrder">
+            <option value="near" selected>Nearest first, working outwards</option>
+            <option value="home">Finish near home, furthest first</option>
+          </select>
+          <p class="hint" style="margin-top:6px">Either way, the day is arranged around each practice&rsquo;s
+            opening hours for the Day of the route, where the hours are known.</p>
         </div>
 
         <details class="adv" style="margin-top:14px">
@@ -370,10 +380,13 @@
         </p>
         <p class="note" style="margin-top:10px">
           <strong>3. The route builds itself.</strong> Every ticked account goes into the day,
-          closest first, up to your number of calls. The planner tests thousands of orderings and
-          keeps the one that finishes the day earliest. Untick an account, change the start
-          time, or change the timing, and the order and arrival times on Route and Map update on
-          their own &mdash; there is nothing to press.
+          closest first, up to your number of calls. <em>Order the day</em> chooses between
+          <em>Nearest first</em> and <em>Finish near home</em>. Either way the day is arranged around
+          each practice&rsquo;s opening hours for the Day of the route: it waits for a practice to open
+          rather than arrive early, and flags any stop that is closed at the planned time. Stops whose
+          hours are not known say so, with a link to check the practice&rsquo;s website. Untick an
+          account, change the start time, the day or the timing, and Route and Map update on their
+          own &mdash; there is nothing to press.
         </p>
         <p class="note" style="margin-top:10px">
           <strong>4. Drive it.</strong> Open the whole day in Google Maps, or navigate one stop at a
@@ -415,10 +428,10 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.0/dist/umd/supabase.js"></script>
-<script src="config.js?v=20261202a"></script>
-<script src="auth.js?v=20261202a"></script>
-<script src="app.js?v=20261202a"></script>
-<script src="search.js?v=20261202a"></script>
-<script src="paste.js?v=20261202a"></script>
+<script src="config.js?v=20261202b"></script>
+<script src="auth.js?v=20261202b"></script>
+<script src="app.js?v=20261202b"></script>
+<script src="search.js?v=20261202b"></script>
+<script src="paste.js?v=20261202b"></script>
 </body>
 </html>

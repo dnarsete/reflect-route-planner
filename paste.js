@@ -1,4 +1,4 @@
-/* Reflect Route Planner — paste accounts in from directory sites
+ /* Reflect Route Planner — paste accounts in from directory sites
 
    Up to ten sources per sweep. Run the same search on each site, paste
    the results into a slot, then cross-reference: rows that appear on
@@ -503,9 +503,20 @@
     website:   ['website', 'web', 'url', 'site'],
     specialty: ['specialty', 'speciality', 'type', 'category'],
     lat:       ['lat', 'latitude'],
-    lng:       ['lng', 'lon', 'long', 'longitude']
+    lng:       ['lng', 'lon', 'long', 'longitude'],
+    /* opening hours: a column per weekday, or one Hours column */
+    mon:       ['monday', 'mon'],
+    tue:       ['tuesday', 'tue', 'tues'],
+    wed:       ['wednesday', 'wed'],
+    thu:       ['thursday', 'thu', 'thur', 'thurs'],
+    fri:       ['friday', 'fri'],
+    sat:       ['saturday', 'sat'],
+    sun:       ['sunday', 'sun'],
+    hours:     ['opening hours', 'business hours', 'open hours', 'hours']
   };
-  var COL_ORDER = ['lat', 'lng', 'zip', 'state', 'city', 'suite', 'phone', 'website', 'specialty', 'address', 'name'];
+  var DAYS7 = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  var COL_ORDER = ['lat', 'lng', 'zip', 'state', 'city', 'suite', 'phone', 'website', 'specialty']
+    .concat(DAYS7, ['hours', 'address', 'name']);
 
   function mapColumns(headers) {
     var lower = headers.map(function (h) { return String(h || '').toLowerCase().trim(); });
@@ -542,14 +553,107 @@
     aoa.slice(best + 1).forEach(function (r) {
       function cell(k) { return (k in bestMap) ? clean(String(r[bestMap[k]] == null ? '' : r[bestMap[k]])) : ''; }
       if (!cell('name')) return;
-      out.push({
+      var row = {
         name: cell('name'), address: cell('address'), suite: cell('suite'),
         city: cell('city'), state: cell('state'), zip: cell('zip'),
         phone: cell('phone'), website: cell('website'), specialty: cell('specialty'),
-        lat: cell('lat'), lng: cell('lng')
-      });
+        lat: cell('lat'), lng: cell('lng'), hoursText: cell('hours'), dayText: {}
+      };
+      DAYS7.forEach(function (d) { if (d in bestMap) row.dayText[d] = cell(d); });
+      out.push(row);
     });
     return out;
+  }
+
+  /* ---------------- opening hours from a file ---------------- */
+
+  /* "9:30am", "9", "17:00", "5 PM" -> minutes after midnight. Without am/pm,
+     an hour before 7 is taken as afternoon when it ends a period
+     ("9-5" is 9am to 5pm). */
+  function clockMin(txt, isEnd, startMin) {
+    var m = /^(\d{1,2})(?::|\.)?(\d{2})?\s*(a\.?m\.?|p\.?m\.?|a|p)?$/i.exec(String(txt).trim());
+    if (!m) return null;
+    var h = +m[1], mi = +(m[2] || 0), ap = (m[3] || '').toLowerCase().charAt(0);
+    if (h > 24 || mi > 59) return null;
+    if (ap === 'p' && h < 12) h += 12;
+    if (ap === 'a' && h === 12) h = 0;
+    var t = h * 60 + mi;
+    if (!ap && isEnd && startMin != null && t <= startMin && h < 12) t += 12 * 60;
+    return t;
+  }
+
+  function hm(t) { return ('0' + Math.floor(t / 60)).slice(-2) + ':' + ('0' + (t % 60)).slice(-2); }
+
+  /* One day's text: "9:30am - 5:00pm", "8-12, 1-5", "Closed". Returns a list
+     of ["HH:MM","HH:MM"] (empty for closed), or null when it says nothing
+     usable ("Contact for hours", blank, "By appointment"). */
+  function parsePeriods(txt) {
+    txt = String(txt || '').trim();
+    if (!txt) return null;
+    if (/^closed\b/i.test(txt)) return [];
+    var out = [];
+    txt.split(/\s*(?:,|;|&|\band\b)\s*/i).forEach(function (part) {
+      var m = /^(.+?)\s*(?:-|\u2013|\u2014|to)\s*(.+)$/i.exec(part.trim());
+      if (!m) return;
+      var a = clockMin(m[1], false), b = clockMin(m[2], true, a);
+      if (a == null || b == null) return;
+      /* "9-5pm": the am/pm on the end only */
+      if (/p/i.test(m[2]) && !/[ap]/i.test(m[1]) && a + 12 * 60 < b) a += 12 * 60;
+      if (b > a) out.push([hm(a), hm(b)]);
+    });
+    return out.length ? out : null;
+  }
+
+  var DAY_WORD = { mon: 'mon', monday: 'mon', tue: 'tue', tues: 'tue', tuesday: 'tue',
+    wed: 'wed', weds: 'wed', wednesday: 'wed', thu: 'thu', thur: 'thu', thurs: 'thu', thursday: 'thu',
+    fri: 'fri', friday: 'fri', sat: 'sat', saturday: 'sat', sun: 'sun', sunday: 'sun' };
+  var DAY_RE = '(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:s|nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)';
+
+  /* One Hours cell: "Mon-Fri 9am-5pm; Sat 9-12; Sun closed". A day range
+     ("Mon-Fri") covers the days between. Text with no day names says
+     nothing about which days, so it is not used. */
+  function parseHoursText(txt) {
+    var h = {}, any = false;
+    String(txt || '').split(/\s*(?:;|\n|\|)\s*/).forEach(function (seg) {
+      var re = new RegExp('^(' + DAY_RE + '(?:\\s*(?:-|\u2013|to|,|&|and)\\s*' + DAY_RE + ')*)\\.?\\s*:?\\s*(.*)$', 'i');
+      var m = re.exec(seg.trim());
+      if (!m) return;
+      var periods = parsePeriods(m[2]);
+      if (periods === null) return;
+      var days = [];
+      m[1].toLowerCase().split(/\s*(?:,|&|and)\s*/).forEach(function (bit) {
+        var r = bit.split(/\s*(?:-|\u2013|to)\s*/);
+        var a = DAY_WORD[r[0]], b = DAY_WORD[r[r.length - 1]];
+        if (!a || !b) return;
+        for (var i = DAYS7.indexOf(a); ; i = (i + 1) % 7) {
+          days.push(DAYS7[i]);
+          if (DAYS7[i] === b || days.length > 7) break;
+        }
+      });
+      days.forEach(function (d) { h[d] = periods; any = true; });
+    });
+    return any ? h : null;
+  }
+
+  /* Day columns first, then a single Hours column. Days the file gives as
+     closed are kept as closed; days it says nothing usable about are left
+     out, and days it gives as "Contact for hours" are kept as null
+     (unknown). The app reads a missing day, when other days are listed,
+     as closed - so a file that only gives Mon-Fri reads as shut at
+     weekends. */
+  function hoursFromRow(r) {
+    var h = {}, any = false;
+    if (r.dayText) DAYS7.forEach(function (d) {
+      if (!(d in r.dayText)) return;
+      var p = parsePeriods(r.dayText[d]);
+      if (p !== null) { h[d] = p; any = true; }
+      /* "Contact for hours", "By appointment": that day is unknown, not
+         closed - kept as null so it is not read as shut */
+      else if (clean(r.dayText[d])) h[d] = null;
+    });
+    if (!any && r.hoursText) return parseHoursText(r.hoursText);
+    if (!any && r.hours && typeof r.hours === 'object' && !Array.isArray(r.hours)) return r.hours;   // JSON already in the app's shape
+    return any ? h : null;
   }
 
   /* One address cell such as "314 4th St Ste H, Castle Rock, CO 80104"
@@ -589,7 +693,8 @@
       source: (clean(r.Brand || r.brand) || source) + ' list',
       specialty: spec ? spec.split(/\s*[,;/]\s*/).filter(Boolean) : inferSpecialty(name),
       lat: isFinite(la) ? la : null,
-      lng: isFinite(ln) ? ln : null
+      lng: isFinite(ln) ? ln : null,
+      hours: hoursFromRow(r)
     };
   }
 
@@ -628,10 +733,14 @@
   function downloadTemplate() {
     if (!window.XLSX) { msg('The spreadsheet tool did not load. Reload the page and try again.', 'err'); return; }
     var ws = XLSX.utils.aoa_to_sheet([
-      ['Name', 'Address', 'Suite', 'City', 'State', 'Zip', 'Phone', 'Specialty'],
-      ['Example Med Spa', '314 4th St', 'Ste H', 'Castle Rock', 'CO', '80104', '(303) 555-0100', 'Med spa']
+      ['Name', 'Address', 'Suite', 'City', 'State', 'Zip', 'Phone', 'Specialty', 'Website',
+       'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+      ['Example Med Spa', '314 4th St', 'Ste H', 'Castle Rock', 'CO', '80104', '(303) 555-0100', 'Med spa',
+       'https://www.example.com', 'Closed', '9:30am - 5:00pm', '9:30am - 5:00pm', '9:30am - 6:00pm',
+       '9:30am - 4:00pm', '9:00am - 12:00pm', 'Closed']
     ]);
-    ws['!cols'] = [{ wch: 28 }, { wch: 26 }, { wch: 8 }, { wch: 16 }, { wch: 6 }, { wch: 8 }, { wch: 16 }, { wch: 16 }];
+    ws['!cols'] = [{ wch: 28 }, { wch: 26 }, { wch: 8 }, { wch: 16 }, { wch: 6 }, { wch: 8 }, { wch: 16 }, { wch: 16 },
+                   { wch: 26 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
     var wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Accounts');
     XLSX.writeFile(wb, 'Account list template.xlsx');
@@ -643,21 +752,58 @@
     if (!user || !db) { msg('Sign in first.', 'err'); return; }
 
     readAccountFile(file).then(function (got) {
-      var known = {};
+      var known = {}, savedByKey = {};
       ((window.RP_FIND && window.RP_FIND.all()) || []).forEach(function (c) {
-        known[(c.name || '').toLowerCase() + '|' + (c.zip || '')] = true;
+        var key = (c.name || '').toLowerCase() + '|' + (c.zip || '');
+        known[key] = true;
+        savedByKey[key] = c;
       });
 
-      var fresh = [];
+      /* An account already saved is not added again - but if the file has
+         its opening hours and the saved copy's differ, the hours are
+         updated, so uploading a file with hours fills them in. */
+      var fresh = [], hoursUpdates = [];
       got.rows.forEach(function (raw) {
         var r = normalize(raw, got.source);
         if (!r) return;
         var k = r.name.toLowerCase() + '|' + r.zip;
-        if (known[k]) return;
+        if (known[k]) {
+          var c = savedByKey[k];
+          if (c && r.hours && JSON.stringify(c.hours || null) !== JSON.stringify(r.hours)) {
+            hoursUpdates.push({ id: c.id, name: c.name, hours: r.hours });
+          }
+          return;
+        }
         known[k] = true;
         fresh.push(r);
       });
-      if (!fresh.length) { msg('Nothing new in that file - all of it is already loaded.', 'ok'); return; }
+
+      var hoursNote = '';
+      var updating = hoursUpdates.reduce(function (pr, u) {
+        return pr.then(function (n) {
+          return db.from('candidates').update({ hours: u.hours }).eq('id', u.id).select('id').then(function (res) {
+            return n + ((res && !res.error && res.data && res.data.length) ? 1 : 0);
+          });
+        });
+      }, Promise.resolve(0)).then(function (n) {
+        if (n) hoursNote = ' Updated opening hours for ' + n + ' saved account' + (n === 1 ? '' : 's') + '.';
+        if (hoursUpdates.length && n < hoursUpdates.length) {
+          hoursNote += ' Supabase did not allow updating hours for ' + (hoursUpdates.length - n) +
+                       ' (the candidates table needs an update policy; see the README).';
+        }
+        return n;
+      });
+
+      return updating.then(function (nUpdated) {
+      if (!fresh.length) {
+        msg('Nothing new in that file - all of it is already loaded.' + hoursNote, 'ok');
+        if (nUpdated && window.RP_FIND && window.RP_FIND.reload) {
+          return window.RP_FIND.reload().then(function () {
+            if (window.RP_FIND.searchSaved) window.RP_FIND.searchSaved('Nothing new in that file - all of it is already loaded.' + hoursNote);
+          });
+        }
+        return;
+      }
 
       /* Rows without coordinates are looked up, the same way as accounts
          read off a website. One that cannot be placed would never show in
@@ -685,6 +831,7 @@
             city: r.city || null, state: r.state || null, zip: r.zip || null,
             phone: r.phone || null, website: r.website || null,
             source: r.source, specialty: r.specialty,
+            hours: r.hours || null,
             lat: r.lat, lng: r.lng,
             geocode_quality: r.geocode_quality || 'from_list'
           };
@@ -701,7 +848,10 @@
             });
           });
         }, Promise.resolve()).then(function () {
-          var note = 'Loaded ' + batch.length + many + '.';
+          var withHours = placed.filter(function (r) { return r.hours; }).length;
+          var note = 'Loaded ' + batch.length + many + '.' +
+            (withHours < batch.length ? ' ' + (withHours ? withHours + ' with opening hours, ' + (batch.length - withHours) + ' without.' : 'None had opening hours.') : '') +
+            hoursNote;
           if (lost.length) {
             note += ' ' + lost.length + ' could not be located and ' + (lost.length === 1 ? 'was' : 'were') +
                     ' left out: ' + lost.slice(0, 5).map(function (r) { return r.name; }).join(', ') +
@@ -717,6 +867,7 @@
             });
           }
         });
+      });
       });
     }).catch(function (e) {
       var t = (e && e.message) || 'unknown error';

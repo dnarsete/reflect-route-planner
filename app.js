@@ -463,6 +463,50 @@
     return d;
   }
 
+  /* ============================ opening hours ============================ */
+  /* An account's hours are kept the way the website reader writes them:
+     { tue: [["09:30","17:00"]], ... } - each weekday a list of open
+     periods in 24-hour time. No hours at all means unknown. Hours for some
+     days but not the route's day means closed that day: a list that says
+     "Mon-Fri" is saying the weekend is shut. */
+  var DAY_NAME = { mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday',
+                   fri: 'Friday', sat: 'Saturday', sun: 'Sunday' };
+
+  function hhmm(x) {
+    var m = /^(\d{1,2}):(\d{2})/.exec(String(x || ''));
+    return m ? (+m[1]) * 60 + (+m[2]) : null;
+  }
+
+  function dayHours(stop, day) {
+    var h = stop && stop.hours;
+    if (!day || !h || typeof h !== 'object' || !Object.keys(h).length) return { known: false };
+    var iv = h[day];
+    if (iv === null) return { known: false };          // listed as "contact for hours"
+    if (!Array.isArray(iv) || !iv.length) return { known: true, closed: true, ranges: [] };
+    var ranges = iv.map(function (p) { return [hhmm(p && p[0]), hhmm(p && p[1])]; })
+      .filter(function (r) { return r[0] != null && r[1] != null && r[1] > r[0]; })
+      .sort(function (a, b) { return a[0] - b[0]; });
+    if (!ranges.length) return { known: false };
+    return { known: true, closed: false, ranges: ranges };
+  }
+
+  /* Arriving at t for a visit of v minutes: when the visit can begin (wait
+     for opening, or for the afternoon after a midday closure) and how far
+     past closing it would run if it cannot fit. */
+  function fitHours(w, t, v) {
+    if (!w.known || w.closed) return { start: t, wait: 0, over: 0 };
+    for (var i = 0; i < w.ranges.length; i++) {
+      var r = w.ranges[i], st = Math.max(t, r[0]);
+      if (st + v <= r[1]) return { start: st, wait: st - t, over: 0 };
+    }
+    var last = w.ranges[w.ranges.length - 1];
+    return { start: t, wait: 0, over: Math.max(1, t + v - last[1]), shut: t >= last[1] };
+  }
+
+  function rangesText(w) {
+    return w.ranges.map(function (r) { return fmtTime(r[0]) + ' \u2013 ' + fmtTime(r[1]); }).join(', ');
+  }
+
   /* ============================ optimizer ============================ */
   /* pts index 0 = start, 1..n = stops, n+1 = end.
      An ordering is judged in priority order: keep every fixed appointment,
@@ -480,6 +524,14 @@
   function buildEndDist(stops) {
     var s = state.settings;
     var lat, lng;
+    /* "Nearest first": the reference is the start, and the day must only
+       ever move further out from it. outwardLegs counts a leg that comes
+       back towards the start as the wrong way, so the numbers are flipped. */
+    if (s.orderMode === 'near' && s.startLat != null) {
+      endDist = stops.map(function (x) { return -crowMiles(x.lat, x.lng, s.startLat, s.startLng); });
+      startEndDist = 0;
+      return;
+    }
     if (!s.roundTrip && s.endLat != null) { lat = s.endLat; lng = s.endLng; }
     else if (s.roundTrip && s.startLat != null) { lat = s.startLat; lng = s.startLng; }
     else { endDist = null; return; }
@@ -519,7 +571,18 @@
         if (t < fixed) { idle += fixed - t; t = fixed; }   // waiting on an appointment
         else if (t > fixed) late += t - fixed;
       }
-      t += (stop.minutes || s.visitMin) + s.bufMin;
+      /* Opening hours rank with appointments: arriving to a closed door
+         outweighs any amount of driving. Waiting for opening is time off
+         the clock, like waiting for an appointment. */
+      var v = stop.minutes || s.visitMin;
+      var fit = fitHours(dayHours(stop, s.routeDay), t, v);
+      /* Running past closing is charged by the minute, so the planner gets
+         the rep there as early as it can. Arriving after closing is charged
+         a flat amount: once the door is shut, arriving later changes
+         nothing, and a stop that cannot be made in time should not drag the
+         whole day out of order chasing it. */
+      idle += fit.wait; t = fit.start; late += fit.shut ? 60 : fit.over;
+      t += v + s.bufMin;
       prev = k;
     }
     drive += D[prev][END] / 60;
@@ -557,8 +620,9 @@
         order.splice(bestPos, 0, k);
       });
     } else if (endDist) {
-      /* Furthest from the finish first, so the seed already runs the right
-         way down the map and the local search only has to tidy it. */
+      /* Furthest from the finish first (or, for "nearest first", closest
+         to the start first - the same sort on flipped numbers), so the seed
+         already runs the right way and the local search only tidies it. */
       for (i = 1; i <= n; i++) order.push(i);
       order.sort(function (a, b) { return endDist[b - 1] - endDist[a - 1]; });
     } else {
@@ -647,6 +711,22 @@
       }
 
       var visit = stop.minutes || s.visitMin;
+
+      /* Wait for the practice to open, rolling the wait into the previous
+         buffer first, the same as for an appointment. */
+      var hw = dayHours(stop, s.routeDay);
+      var fit = fitHours(hw, arrive, visit), openWait = 0;
+      if (fit.wait > 0.5) {
+        openWait = fit.wait;
+        arrive = fit.start;
+        if (items.length) {
+          var room2 = Math.max(0, s.bufMax - items[items.length - 1].buffer);
+          var absorb2 = Math.min(openWait, room2);
+          items[items.length - 1].buffer += absorb2;
+          openWait -= absorb2;
+        }
+      }
+
       var depart = arrive + visit;
       var isLast = (i === order.length - 1);
       var pad = isLast ? 0 : Math.max(0, s.bufMin);
@@ -659,7 +739,8 @@
         stop: stop, seq: i + 1, driveMin: driveMin, distM: distM,
         arrive: arrive, depart: depart, visit: visit,
         hold: hold, late: late, buffer: pad, lunch: lunch,
-        fixedAt: fixed
+        fixedAt: fixed,
+        hours: hw, openWait: openWait, overHours: fit.over
       });
 
       t = depart + pad + lunch;
@@ -902,12 +983,24 @@
       r.engine === 'saved'
         ? 'Saved route from ' + fmtDate(r.routeDate) + '. Times are as planned that day.'
         : r.engine === 'google'
-        ? 'Sequenced furthest-to-closest on Google&rsquo;s traffic prediction for a ' +
+        ? 'Sequenced ' + orderWords() + ' on Google&rsquo;s traffic prediction for a ' +
           fmtTime(r.startMin) + ' departure.'
         : r.engine === 'apple'
-          ? 'Sequenced furthest-to-closest, with each leg timed by Apple Maps.'
-          : 'Drive times are road-speed estimates. Live traffic comes from Google Maps, ' +
-            'Waze or Apple Maps when you navigate.';
+          ? 'Sequenced ' + orderWords() + ', with each leg timed by Apple Maps.'
+          : 'Ordered ' + orderWords() + '. Drive times are road-speed estimates. Live traffic comes ' +
+            'from Google Maps, Waze or Apple Maps when you navigate.';
+    if (r.engine !== 'saved' && s.routeDay) {
+      var nOpen = 0, nShut = 0, nUnknown = 0;
+      r.items.forEach(function (it) {
+        if (!it.hours || !it.hours.known) nUnknown++;
+        else if (it.hours.closed || it.overHours) nShut++;
+        else nOpen++;
+      });
+      $('itinHint').innerHTML += '<br>Opening hours for ' + DAY_NAME[s.routeDay] + ': ' +
+        nOpen + ' open at your visit' +
+        (nShut ? ', <span class="warn-text">' + nShut + ' closed at your visit</span>' : '') +
+        (nUnknown ? ', ' + nUnknown + ' not listed' : '') + '.';
+    }
 
     var html = '';
 
@@ -929,13 +1022,33 @@
       if (it.late > 1) pills.push('<span class="pill err">' + fmtMins(it.late) + ' late</span>');
       if (it.stop.notes) pills.push('<span class="pill">' + esc(it.stop.notes) + '</span>');
 
+      /* Opening hours for the route's day. A saved route from another day
+         has no hours kept with it, so nothing is claimed for it. */
+      var hoursNote = '';
+      var hw = it.hours, dayName = DAY_NAME[s.routeDay] || 'that day';
+      if (r.engine !== 'saved' && hw) {
+        if (!hw.known) {
+          var site = safeUrl(it.stop.website);
+          hoursNote = '<div class="hours-note">Opening hours not listed. Check ' +
+            (site ? '<a href="' + esc(site) + '" target="_blank" rel="noopener">the practice&rsquo;s website</a>'
+                  : 'the practice&rsquo;s website or call ahead') +
+            ' for current opening hours.</div>';
+        } else if (hw.closed) {
+          pills.push('<span class="pill err">Closed on ' + dayName + 's</span>');
+        } else {
+          pills.push('<span class="pill ok">Open ' + rangesText(hw) + '</span>');
+          if (it.openWait > 1) pills.push('<span class="pill warn">Waits ' + fmtMins(it.openWait) + ' for opening</span>');
+          if (it.overHours) pills.push('<span class="pill err">' + overText(it) + '</span>');
+        }
+      }
+
       html += '<div class="stop' + (it.fixedAt != null ? ' fixed' : '') + '">' +
         '<div class="badge">' + it.seq + '</div>' +
         '<div class="body">' +
           '<div class="nm">' + esc(it.stop.name) + '</div>' +
           '<div class="ad">' + esc(it.stop.address) +
             (it.stop.phone ? ' &middot; ' + esc(it.stop.phone) : '') + '</div>' +
-          '<div class="meta">' + pills.join('') + '</div>' +
+          '<div class="meta">' + pills.join('') + '</div>' + hoursNote +
           '<div class="acts">' + navButtons(it.stop) + '</div>' +
         '</div>' +
         '<div class="time-col">' +
@@ -1090,6 +1203,7 @@
               (it.fixedAt != null ? '  [appt ' + fmtTime(it.fixedAt) + ']' : '') + '  (until ' + fmtTime(it.depart) + ')');
       L2.push('        ' + it.stop.address + (it.stop.phone ? '  ' + it.stop.phone : ''));
       if (it.stop.notes) L2.push('        ' + it.stop.notes);
+      if (r.engine !== 'saved' && it.hours) L2.push('        Hours: ' + hoursCell(it));
       if (it.buffer) L2.push('   buffer ' + fmtMins(it.buffer));
       if (it.lunch) L2.push('   lunch ' + fmtMins(it.lunch));
     });
@@ -1102,24 +1216,53 @@
     return L2.join('\n');
   }
 
+  /* Arriving after closing, or arriving open but staying past closing. */
+  function overText(it) {
+    var close = it.hours.ranges[it.hours.ranges.length - 1][1];
+    return it.arrive >= close
+      ? 'Closed by then: closes ' + fmtTime(close)
+      : 'Closes ' + fmtTime(close) + ': visit runs ' + fmtMins(it.overHours) + ' past closing';
+  }
+
+  function hoursCell(it) {
+    var hw = it.hours;
+    if (!hw || !hw.known) return 'Not listed - check website';
+    if (hw.closed) return 'Closed';
+    return rangesText(hw) + (it.overHours ? ' (' + overText(it) + ')' : '');
+  }
+
+  function orderWords() {
+    return state.settings.orderMode === 'near' ? 'nearest first' : 'to finish near home';
+  }
+
+  /* Only http(s) links from account data go into the page. */
+  function safeUrl(u) {
+    u = String(u || '').trim();
+    if (!u) return '';
+    if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+    return /^https?:\/\/[^\s"<>]+$/i.test(u) ? u : '';
+  }
+
   function exportExcel() {
     var r = state.route;
     if (!r) { toast('Plan a route first.', 'err'); return; }
     var s = routeEnds(r);
+    var dayName = DAY_NAME[state.settings.routeDay] || 'That day';
     var aoa = [['#', 'Arrive', 'Depart', 'Name', 'Address', 'Phone',
-                'Drive (min)', 'Miles', 'Minutes at stop', 'Fixed', 'Notes']];
-    aoa.push(['', fmtTime(r.startMin), '', 'START', s.startAddr, '', '', '', '', '', '']);
+                'Drive (min)', 'Miles', 'Minutes at stop', 'Fixed', 'Notes', 'Hours ' + dayName]];
+    aoa.push(['', fmtTime(r.startMin), '', 'START', s.startAddr, '', '', '', '', '', '', '']);
     r.items.forEach(function (it) {
       aoa.push([
         it.seq, fmtTime(it.arrive), fmtTime(it.depart), it.stop.name, it.stop.address,
         it.stop.phone || '', Math.round(it.driveMin),
         it.distM ? +miles(it.distM).toFixed(1) : '', it.visit,
-        it.fixedAt != null ? fmtTime(it.fixedAt) : '', it.stop.notes || ''
+        it.fixedAt != null ? fmtTime(it.fixedAt) : '', it.stop.notes || '',
+        hoursCell(it)
       ]);
     });
     aoa.push(['', fmtTime(r.finishMin), '', s.roundTrip ? 'BACK AT START' : 'END',
               s.roundTrip ? s.startAddr : s.endAddr, '', Math.round(r.lastDriveMin),
-              r.lastDistM ? +miles(r.lastDistM).toFixed(1) : '', '', '', '']);
+              r.lastDistM ? +miles(r.lastDistM).toFixed(1) : '', '', '', '', '']);
     aoa.push([]);
     aoa.push(['', '', '', 'TOTAL DRIVING', fmtMins(r.totalDriveMin), '', Math.round(r.totalDriveMin),
               r.totalDistM ? +miles(r.totalDistM).toFixed(0) : '', '', '', '']);
@@ -1395,7 +1538,9 @@
           fixed: '',
           lat: (typeof r.lat === 'number') ? r.lat : null,
           lng: (typeof r.lng === 'number') ? r.lng : null,
-          geo: (typeof r.lat === 'number' && typeof r.lng === 'number') ? 'ok' : 'pending'
+          geo: (typeof r.lat === 'number' && typeof r.lng === 'number') ? 'ok' : 'pending',
+          hours: (r.hours && typeof r.hours === 'object') ? r.hours : null,
+          website: r.website || ''
         });
         added++;
       });
@@ -1432,6 +1577,8 @@
         state.settings.startLat = state.settings.startLng = null;
       }
       state.settings.endLat = state.settings.endLng = null;
+      state.settings.routeDay = o.routeDay || null;
+      state.settings.orderMode = o.orderMode || 'home';
       return planRoute();
     },
     clearRoute: clearRoute,

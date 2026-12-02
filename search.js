@@ -772,6 +772,8 @@
             street: r.row.street || null, suite: r.row.suite || null,
             city: r.row.city || null, state: r.row.state || null, zip: r.row.zip || null,
             phone: r.row.phone || null,
+            website: r.row.website || null,
+            hours: (r.row.hours && Object.keys(r.row.hours).length) ? r.row.hours : null,
             specialty: r.row.specialty || [],
             lat: (typeof r.row.lat === 'number') ? r.row.lat : null,
             lng: (typeof r.row.lng === 'number') ? r.row.lng : null,
@@ -791,7 +793,8 @@
       app.setStops(day.map(function (r) {
         return {
           name: r.row.name, address: fullAddress(r.row), phone: r.row.phone || '',
-          lat: r.row.lat, lng: r.row.lng
+          lat: r.row.lat, lng: r.row.lng,
+          hours: r.row.hours || null, website: r.row.website || ''
         };
       }));
       return app.planWith({
@@ -800,7 +803,9 @@
         startLng: a.lng,
         startTime: $('findStartTime').value || '09:00',
         roundTrip: endMode === 'start',
-        endAddr: endMode === 'custom' ? endAddr : ''
+        endAddr: endMode === 'custom' ? endAddr : '',
+        routeDay: $('findDay').value,
+        orderMode: $('findOrder').value
       });
     }).then(function (res) {
       if (!res || res.superseded) return;        // a newer change is already being planned
@@ -976,7 +981,7 @@
     });
 
     /* Route settings re-plan the day straight away. */
-    ['findStartTime', 'findMaxStops', 'findEndMode', 'findEndAddr'].forEach(function (id) {
+    ['findStartTime', 'findMaxStops', 'findEndMode', 'findEndAddr', 'findOrder', 'findDay'].forEach(function (id) {
       $(id).addEventListener('change', function () { scheduleReplan(); });
     });
 

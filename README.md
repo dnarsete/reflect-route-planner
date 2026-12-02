@@ -40,8 +40,24 @@ all get matched, and a title row above the headers is skipped.
 | Phone | no | Becomes a tap-to-call button |
 | Specialty | no | Otherwise guessed from the name |
 
+Opening hours come from a column per weekday (`Monday` ... `Sunday`, with text
+such as `9:30am - 5:00pm`, `8-12, 1-5` or `Closed`) or from one `Hours` column
+(`Mon-Fri 9am-5pm; Sat 9-12; Sun closed`). `Contact for hours` is kept as
+unknown. When some days are given, a day left out counts as closed.
+Uploading a file again fills in or updates the hours of accounts that are
+already saved.
+
 Addresses without coordinates are looked up; any that cannot be found are
 left out and named. **Download template** writes a correctly shaped file.
+
+## Opening hours on the route
+
+For the **Day of the route** chosen on Find, each stop shows its hours. The
+planner waits for a practice to open rather than arrive early, and flags a
+stop that is closed that day or at the planned time. A stop with no hours
+says so and links to the practice's website. **Order the day** picks
+*Nearest first* (start close, work outwards) or *Finish near home* (start
+furthest, work back); opening hours outrank either order.
 
 ## Deleting saved accounts
 
@@ -57,6 +73,15 @@ in the Supabase SQL Editor:
       on public.candidates for delete
       to authenticated
       using (owner_id = auth.uid());
+
+Uploading hours for accounts already saved updates them, which needs an
+update policy. If the upload says Supabase did not allow it, run:
+
+    create policy "Owners can update their candidates"
+      on public.candidates for update
+      to authenticated
+      using (owner_id = auth.uid())
+      with check (owner_id = auth.uid());
 
 ## How the route is chosen
 
