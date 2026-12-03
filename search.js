@@ -146,6 +146,45 @@
     };
   }
 
+  /* ---------------- the day of the route ---------------- */
+
+  var DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  var DAY_LONG = { mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday',
+                   fri: 'Friday', sat: 'Saturday', sun: 'Sunday' };
+
+  /* The date the route is for: the next date that falls on the chosen
+     day, counting today. Tuesday picked on a Friday is next Tuesday. */
+  function routeDateFor(day) {
+    var want = DAY_KEYS.indexOf(day);
+    if (want < 0) return null;
+    var d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + ((want - d.getDay() + 7) % 7));
+    return d;
+  }
+  function isoDate(d) {
+    return d ? d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' +
+               ('0' + d.getDate()).slice(-2) : null;
+  }
+  function showDayDate() {
+    var el = $('findDayDate'), d = routeDateFor($('findDay').value);
+    if (!el) return;
+    el.textContent = d ? 'Route for ' + d.toLocaleDateString(undefined,
+      { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : '';
+  }
+
+  /* Closed that day, by the account's own listed hours: the day is listed
+     as closed, or other days are listed and this one is not. "Contact for
+     hours" (null) and no hours at all are unknown, not closed. The same
+     rule the Route page uses. */
+  function closedOn(c, day) {
+    var h = c && c.hours;
+    if (!day || !h || typeof h !== 'object' || !Object.keys(h).length) return false;
+    var iv = h[day];
+    if (iv === null) return false;
+    return !Array.isArray(iv) || !iv.length;
+  }
+
   /* Applied to saved accounts and to anything read off a website alike. */
   function passes(c, p, dist) {
     if (p.hideChains && isChain(c)) return false;
@@ -544,9 +583,11 @@
     empty.classList.add('hide');
     wrap.classList.remove('hide');
 
+    var dayKey = $('findDay').value;
     S.results.forEach(function (r, idx) {
       var tr = document.createElement('tr');
-      if (r.isNew) tr.className = 'row-new';
+      var shut = closedOn(r.row, dayKey);
+      tr.className = (r.isNew ? 'row-new' : '') + (shut ? ' row-closed' : '');
 
       function td(content, cls) {
         var c = document.createElement('td');
@@ -558,8 +599,14 @@
       }
 
       var cb = document.createElement('input');
-      cb.type = 'checkbox'; cb.checked = !r.off;
+      cb.type = 'checkbox'; cb.checked = !r.off && !shut;
       cb.setAttribute('data-idx', String(idx));
+      /* A closed account cannot go on the route, so its box is locked.
+         Its own tick is kept: pick a day it is open and it comes back. */
+      if (shut) {
+        cb.disabled = true;
+        cb.title = 'Closed on ' + DAY_LONG[dayKey] + 's, so it is left off the route';
+      }
       cb.addEventListener('change', function () { r.off = !cb.checked; scheduleReplan(); });
       td(cb);
 
@@ -583,9 +630,10 @@
 
       var notes = [];
       if (r.isNew) notes.push('new');
+      if (shut) notes.push('Closed on ' + DAY_LONG[dayKey] + 's, left off the route');
       if (r.flagged) notes.push(r.flagged);
       (r.conflicts || []).forEach(function (c) { notes.push(c.field + ': "' + c.a + '" vs "' + c.b + '"'); });
-      td(notes.join(' — '), notes.length > 1 ? 'warn-text' : 'muted');
+      td(notes.join('; '), (notes.length > 1 || shut) ? 'warn-text' : 'muted');
 
       /* Saved accounts can be deleted. A row read off a website this search
          is not saved yet, so there is nothing to delete: untick it instead. */
@@ -726,18 +774,28 @@
     replanTimer = setTimeout(planFromFind, delay == null ? 700 : delay);
   }
 
+  /* The day is the ticked rows, less any that are closed on the route's
+     day: those are flagged in the list and never planned. */
   function picked() {
-    return S.results.filter(function (r) { return !r.off; });
+    var d = $('findDay').value;
+    return S.results.filter(function (r) { return !r.off && !closedOn(r.row, d); });
   }
 
   function planFromFind() {
     var day = picked();
     var app = window.RP_APP;
 
+    var dayKey = $('findDay').value;
+    var shutN = S.results.filter(function (r) { return !r.off && closedOn(r.row, dayKey); }).length;
+    var shutText = shutN + ' ticked account' + (shutN === 1 ? ' is' : 's are') + ' closed on ' +
+                   (DAY_LONG[dayKey] || 'that day') + ' and left off the route.';
+
     if (!day.length) {
       app.clearRoute();
       setViewRoute(false);
-      routeMsg('No accounts ticked, so there is no route. Tick accounts to plan one.', 'warn');
+      routeMsg(shutN ? 'Every ticked account is closed on ' + (DAY_LONG[dayKey] || 'that day') +
+                       ', so there is no route. Pick another day, or tick other accounts.'
+                     : 'No accounts ticked, so there is no route. Tick accounts to plan one.', 'warn');
       return;
     }
 
@@ -805,6 +863,7 @@
         roundTrip: endMode === 'start',
         endAddr: endMode === 'custom' ? endAddr : '',
         routeDay: $('findDay').value,
+        routeDate: isoDate(routeDateFor($('findDay').value)),
         orderMode: $('findOrder').value
       });
     }).then(function (res) {
@@ -816,12 +875,13 @@
       var mins = Math.round(r.finishMin) % 1440, h = Math.floor(mins / 60), m = mins % 60;
       var finish = ((h % 12) || 12) + ':' + (m < 10 ? '0' : '') + m + (h < 12 ? ' AM' : ' PM');
       var parts = ['Route updated: ' + n + ' stop' + (n === 1 ? '' : 's') + ', finishing ' + finish + '.'];
+      if (shutN) parts.push(shutText);
       if (trimmed) parts.push(trimmed + ' ticked account' + (trimmed === 1 ? '' : 's') +
                               ' further out left off to keep to ' + cap + ' calls.');
       var missing = day.length - n;
       if (missing > 0) parts.push(missing + ' address' + (missing === 1 ? '' : 'es') +
                                   ' could not be located and ' + (missing === 1 ? 'is' : 'are') + ' not in the route.');
-      routeMsg(parts.join(' '), (trimmed || missing > 0) ? 'warn' : 'ok');
+      routeMsg(parts.join(' '), (trimmed || shutN || missing > 0) ? 'warn' : 'ok');
     }).catch(function (e) {
       routeMsg('Route not updated: ' + ((e && e.message) || 'something went wrong.'), 'err');
     });
@@ -976,7 +1036,7 @@
       var anyOff = S.results.some(function (r) { return r.off; });
       S.results.forEach(function (r) { r.off = !anyOff; });
       Array.prototype.slice.call(document.querySelectorAll('#findBody input[type=checkbox]'))
-        .forEach(function (b) { b.checked = anyOff; });
+        .forEach(function (b) { if (!b.disabled) b.checked = anyOff; });
       scheduleReplan();
     });
 
@@ -990,6 +1050,8 @@
     ['findAnchor', 'findRadius', 'findTier', 'findDay', 'findChains', 'findOpen'].forEach(function (id) {
       $(id).addEventListener('change', filtersChanged);
     });
+    $('findDay').addEventListener('change', showDayDate);
+    showDayDate();
     $('findSpecs').addEventListener('change', filtersChanged);
 
     $('findAnchor').addEventListener('keydown', function (e) {

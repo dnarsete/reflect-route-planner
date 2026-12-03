@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#14181c">
 <title>Reflect Route Planner</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=20261202b">
+<link rel="stylesheet" href="styles.css?v=20261204a">
 </head>
 <body>
 <div id="authGate" class="auth-gate hide">
@@ -180,6 +180,7 @@
               <option value="sat">Saturday</option>
               <option value="sun">Sunday</option>
             </select>
+            <div class="note" id="findDayDate"></div>
           </div>
         </div>
 
@@ -349,7 +350,7 @@
 
       <div class="card" id="historyCard">
         <h2>Past routes</h2>
-        <p class="hint">Every route you plan is saved here, one per day. Planning again on the same day replaces it.</p>
+        <p class="hint">Every route you plan is saved here under the date it is for. Planning the same date again replaces it.</p>
         <div id="historyList"><p class="note">Loading...</p></div>
       </div>
     </section>
@@ -383,7 +384,10 @@
           closest first, up to your number of calls. <em>Order the day</em> chooses between
           <em>Nearest first</em> and <em>Finish near home</em>. Either way the day is arranged around
           each practice&rsquo;s opening hours for the Day of the route: it waits for a practice to open
-          rather than arrive early, and flags any stop that is closed at the planned time. Stops whose
+          rather than arrive early, and flags any stop that would be closed by the planned time.
+          An account closed all that day is marked closed in the list and left off the route, and
+          the next closest takes its place. The route is for the next date on the chosen day, shown
+          under <em>Day of the route</em>. Stops whose
           hours are not known say so, with a link to check the practice&rsquo;s website. Untick an
           account, change the start time, the day or the timing, and Route and Map update on their
           own &mdash; there is nothing to press.
@@ -409,7 +413,7 @@
         <h2>Data</h2>
         <p class="note">
           Your settings are saved in this browser. Accounts you find on websites are saved to
-          your account list, and each day's route is saved to Past routes, so both are there
+          your account list, and each route is saved to Past routes under the date it is for, so both are there
           when you sign in again. Addresses are sent to the mapping service to be located.
         </p>
       </div>
@@ -428,10 +432,10 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.0/dist/umd/supabase.js"></script>
-<script src="config.js?v=20261202b"></script>
-<script src="auth.js?v=20261202b"></script>
-<script src="app.js?v=20261202b"></script>
-<script src="search.js?v=20261202b"></script>
-<script src="paste.js?v=20261202b"></script>
+<script src="config.js?v=20261204a"></script>
+<script src="auth.js?v=20261204a"></script>
+<script src="app.js?v=20261204a"></script>
+<script src="search.js?v=20261204a"></script>
+<script src="paste.js?v=20261204a"></script>
 </body>
 </html>

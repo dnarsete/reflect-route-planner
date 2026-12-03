@@ -457,7 +457,9 @@
     var now = new Date();
     var mins = parseTime(state.settings.startTime);
     if (mins == null) mins = 8 * 60;
-    var d = new Date(now.getFullYear(), now.getMonth(), now.getDate(),
+    var base = now, rd = state.settings.routeDate;      // the route's own date when there is one
+    if (rd) { var p = String(rd).split('-'); base = new Date(+p[0], +p[1] - 1, +p[2]); }
+    var d = new Date(base.getFullYear(), base.getMonth(), base.getDate(),
                      Math.floor(mins / 60), mins % 60, 0, 0);
     if (d.getTime() < now.getTime() + 60000) d.setDate(d.getDate() + 1); // must be in the future
     return d;
@@ -896,7 +898,7 @@
           endLat: s.roundTrip ? s.startLat : s.endLat,
           endLng: s.roundTrip ? s.startLng : s.endLng
         };
-        sch.routeDate = todayISO();
+        sch.routeDate = s.routeDate || todayISO();   // the date of the chosen day, not today
         state.route = sch;
         renderRoute();
         renderMap();
@@ -989,6 +991,9 @@
           ? 'Sequenced ' + orderWords() + ', with each leg timed by Apple Maps.'
           : 'Ordered ' + orderWords() + '. Drive times are road-speed estimates. Live traffic comes ' +
             'from Google Maps, Waze or Apple Maps when you navigate.';
+    if (r.engine !== 'saved' && r.routeDate) {
+      $('itinHint').innerHTML = 'Route for ' + esc(fmtDate(r.routeDate)) + '. ' + $('itinHint').innerHTML;
+    }
     if (r.engine !== 'saved' && s.routeDay) {
       var nOpen = 0, nShut = 0, nUnknown = 0;
       r.items.forEach(function (it) {
@@ -1578,6 +1583,7 @@
       }
       state.settings.endLat = state.settings.endLng = null;
       state.settings.routeDay = o.routeDay || null;
+      state.settings.routeDate = o.routeDate || null;
       state.settings.orderMode = o.orderMode || 'home';
       return planRoute();
     },

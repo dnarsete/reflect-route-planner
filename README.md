@@ -54,7 +54,16 @@ left out and named. **Download template** writes a correctly shaped file.
 
 For the **Day of the route** chosen on Find, each stop shows its hours. The
 planner waits for a practice to open rather than arrive early, and flags a
-stop that is closed that day or at the planned time. A stop with no hours
+stop that would be closed by the planned time. An account whose hours say it
+is closed all that day is flagged "Closed on Tuesdays, left off the route" in
+the Find list, its tick box is locked, and it never goes on the route; the
+next closest ticked account takes its place. Pick a day it is open and it
+comes back as it was.
+
+The route is planned for the next date that falls on the chosen day,
+counting today (Tuesday picked on a Friday is the following Tuesday). Find
+shows that date under the day, the itinerary names it, and Past routes saves
+the route under it. Planning the same date again replaces that date's route. A stop with no hours
 says so and links to the practice's website. **Order the day** picks
 *Nearest first* (start close, work outwards) or *Finish near home* (start
 furthest, work back); opening hours outrank either order.
