@@ -62,11 +62,48 @@ comes back as it was.
 
 The route is planned for the next date that falls on the chosen day,
 counting today (Tuesday picked on a Friday is the following Tuesday). Find
-shows that date under the day, the itinerary names it, and Past routes saves
-the route under it. Planning the same date again replaces that date's route. A stop with no hours
-says so and links to the practice's website. **Order the day** picks
-*Nearest first* (start close, work outwards) or *Finish near home* (start
-furthest, work back); opening hours outrank either order.
+shows that date under the day and the itinerary names it. A stop with no
+hours says so and links to the practice's website.
+
+### How the order is chosen
+
+The planner follows the usual set-up for routing with time windows: opening
+hours (and any fixed appointment) must be kept, and under that the day with
+the least driving and waiting wins. **Order the day** is a preference on top
+of that, not a strict rule: *Nearest first* (start close, work outwards) or
+*Finish near home* (start furthest, work back). Each mile driven the wrong
+way counts as 3 minutes of extra driving, so the planner steps back only when
+that clearly saves driving, and never crosses town just to keep every stop
+further out than the last.
+
+## Past routes
+
+Routes are not saved while you are only looking: changing the day, ticks or
+settings re-plans without saving. A route is saved under the date it is for
+when you press **Save route** on Route, or use it (Open in Google Maps, a
+Google Maps part link, Export itinerary, Copy itinerary or Print). Each route
+is saved once; re-plan and use it again and that is saved as another route,
+so one date can hold several. Past routes lists them newest date first, with
+the time each was saved.
+
+If an older database allows only one route per date, saving a second one says
+so. Run this once in the Supabase SQL editor to allow several:
+
+```sql
+do $$
+declare c text;
+begin
+  for c in select conname from pg_constraint
+           where conrelid = 'public.routes'::regclass and contype = 'u' loop
+    execute format('alter table public.routes drop constraint %I', c);
+  end loop;
+  for c in select indexname from pg_indexes
+           where schemaname = 'public' and tablename = 'routes'
+             and indexdef ilike 'create unique index%' and indexname not like '%pkey' loop
+    execute format('drop index public.%I', c);
+  end loop;
+end $$;
+```
 
 ## Deleting saved accounts
 

@@ -526,9 +526,9 @@
   function buildEndDist(stops) {
     var s = state.settings;
     var lat, lng;
-    /* "Nearest first": the reference is the start, and the day must only
-       ever move further out from it. outwardLegs counts a leg that comes
-       back towards the start as the wrong way, so the numbers are flipped. */
+    /* "Nearest first": the reference is the start, and the day should move
+       further out from it. wrongWayMiles counts miles that come back towards
+       the start, so the numbers are flipped. */
     if (s.orderMode === 'near' && s.startLat != null) {
       endDist = stops.map(function (x) { return -crowMiles(x.lat, x.lng, s.startLat, s.startLng); });
       startEndDist = 0;
@@ -547,18 +547,26 @@
     startEndDist = s.roundTrip ? Infinity : crowMiles(s.startLat, s.startLng, lat, lng);
   }
 
-  /* Legs that leave you further from the finish than you were. A third of a
-     mile of slack keeps a stop across the street from counting as a reversal. */
-  function outwardLegs(seq) {
+  /* Miles driven the wrong way: back towards home on "Nearest first", or
+     away from the finish on "Finish near home". A third of a mile of slack
+     per leg keeps a stop across the street from counting. */
+  function wrongWayMiles(seq) {
     if (!endDist) return 0;
-    var n = 0, prev = startEndDist;
+    var m = 0, prev = startEndDist;
     for (var i = 0; i < seq.length; i++) {
       var d = endDist[seq[i] - 1];
-      if (d - prev > 0.3) n++;
+      if (d - prev > 0.3) m += d - prev - 0.3;
       prev = d;
     }
-    return n;
+    return m;
   }
+
+  /* How much a wrong-way mile weighs, in minutes of driving. The order of
+     the day is a preference, not a rule: stepping back a mile is worth it
+     when it saves more than this much driving, so the planner never sends
+     the rep across town just to keep every stop further out than the last,
+     yet the day still starts close and works outwards (or ends near home). */
+  var WRONG_WAY_MIN = 3;
 
   function routeCost(seq, D, stops) {
     var s = state.settings, END = stops.length + 1;
@@ -588,11 +596,13 @@
       prev = k;
     }
     drive += D[prev][END] / 60;
-    /* The weights are spread far enough apart that a lower tier can never buy
-       its way past a higher one: one wrong-way leg costs more than any day's
-       worth of driving. Driving and waiting weigh the same because both are
-       time off the clock - together they are the finish time. */
-    return late * 1e6 + outwardLegs(seq) * 1e4 + (drive + idle) + drive * 0.001;
+    /* Opening hours and appointments come first: their weight is far above
+       any day's worth of driving, so no saving in miles can buy a late
+       arrival. Under that, the day is judged on time off the clock (driving
+       plus waiting, which together set the finish time), with the order of
+       the day as a gentle preference on top. This is the usual way routing
+       with time windows is set up: keep every window, then least travel. */
+    return late * 1e6 + (drive + idle) + wrongWayMiles(seq) * WRONG_WAY_MIN + drive * 0.001;
   }
 
   function optimize(D, n, stops) {
@@ -903,7 +913,9 @@
         renderRoute();
         renderMap();
         renderStops();
-        saveRouteToHistory(sch);
+        /* Not saved yet: looking at other days must not fill Past routes.
+           The route is saved when it is used (Save, Google Maps, export,
+           copy or print). */
         return { ok: true, route: sch };
       })
       .catch(function (e) {
@@ -969,6 +981,7 @@
 
   function renderRoute() {
     var r = state.route;
+    saveBtnState();
     $('routeEmpty').classList.toggle('hide', !!r);
     $('routeOut').classList.toggle('hide', !r);
     if (!r) return;
@@ -1322,6 +1335,34 @@
   function histDb() { return window.RP_DB; }
   function histUser() { return window.RP_AUTH && window.RP_AUTH.user; }
 
+  /* Save the route on screen to Past routes, once. Called by the Save
+     button and by using the route (Google Maps, export, copy, print). A
+     saved route is not saved again; a re-planned day is a new route and can
+     be saved too, so one date can hold several routes. */
+  function useRoute(quiet) {
+    var r = state.route;
+    if (!r || r.engine === 'saved' || r.savedId || r.saving) return;
+    if (!histDb() || !histUser()) {
+      if (!quiet) toast('Sign in to save routes.', 'err');
+      return;
+    }
+    r.saving = true;
+    saveBtnState();
+    saveRouteToHistory(r).then(function () {
+      r.saving = false;
+      saveBtnState();
+      if (r.savedId) toast('Saved to Past routes for ' + fmtDate(r.routeDate) + '.', 'ok');
+    });
+  }
+
+  function saveBtnState() {
+    var b = $('btnSaveRoute'), r = state.route;
+    if (!b) return;
+    var done = !!(r && (r.savedId || r.engine === 'saved'));
+    b.disabled = !r || done || !!(r && r.saving);
+    b.textContent = r && r.saving ? 'Saving…' : done ? 'Saved' : 'Save route';
+  }
+
   function saveRouteToHistory(r) {
     var db = histDb(), user = histUser();
     if (!db || !user) return Promise.resolve();
@@ -1344,11 +1385,7 @@
       finish_time: minToSql(r.finishMin)
     };
 
-    return db.from('routes').delete().eq('owner_id', user.id).eq('route_date', day)
-      .then(function (res) {
-        if (res.error) throw res.error;
-        return db.from('routes').insert(row).select('id').single();
-      })
+    return db.from('routes').insert(row).select('id').single()
       .then(function (res) {
         if (res.error) throw res.error;
         var id = res.data.id;
@@ -1372,8 +1409,13 @@
         });
       })
       .catch(function (err) {
-        toast("The route is planned, but it couldn't be saved to history: " +
-              ((err && err.message) || err), 'err', 7000);
+        /* An older database allows one route per date. */
+        var dup = err && (err.code === '23505' || /duplicate key|unique/i.test(err.message || ''));
+        toast(dup
+          ? 'This date already has a saved route, and Supabase allows only one per date. ' +
+            'Run the "several routes per date" SQL in the README once, then save again.'
+          : "The route is planned, but it couldn't be saved to Past routes: " +
+            ((err && err.message) || err), 'err', 9000);
       });
   }
 
@@ -1383,12 +1425,17 @@
     var db = histDb(), user = histUser();
     if (!db || !user) { box.innerHTML = '<p class="note">Sign in to see past routes.</p>'; return; }
     db.from('routes')
-      .select('id, route_date, start_label, total_miles, total_drive_min, finish_time, route_stops(count)')
+      .select('*, route_stops(count)')
       .order('route_date', { ascending: false })
       .limit(60)
       .then(function (res) {
         if (res.error) { box.innerHTML = '<p class="note warn">Couldn\'t load past routes: ' + esc(res.error.message) + '</p>'; return; }
         var rows = res.data || [];
+        /* Newest date first; several routes on one date, newest saved first. */
+        rows.sort(function (a, b) {
+          if (a.route_date !== b.route_date) return a.route_date < b.route_date ? 1 : -1;
+          return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+        });
         if (!rows.length) { box.innerHTML = '<p class="note">No saved routes yet. Each route you plan is saved here.</p>'; return; }
         box.innerHTML = rows.map(function (x) {
           var n = (x.route_stops && x.route_stops[0]) ? x.route_stops[0].count : 0;
@@ -1396,6 +1443,11 @@
           if (x.total_miles != null) bits.push(Math.round(x.total_miles) + ' mi');
           if (x.total_drive_min != null) bits.push(fmtMins(+x.total_drive_min) + ' driving');
           if (x.finish_time) bits.push('finish ' + fmtTime(sqlToMin(x.finish_time)));
+          if (x.created_at) {
+            var c = new Date(x.created_at);
+            if (!isNaN(c)) bits.push('saved ' + c.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) +
+                                     ', ' + c.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
+          }
           return '<div class="hist-row">' +
             '<div class="hist-main"><div class="nm">' + esc(fmtDate(x.route_date)) + '</div>' +
             '<div class="ad">' + esc(bits.join(' · ')) +
@@ -1505,16 +1557,25 @@
     });
 
     // Route actions
+    $('btnSaveRoute').addEventListener('click', function () {
+      if (!state.route) { toast('Plan a route first.', 'err'); return; }
+      useRoute(false);
+    });
+    $('gmapsNote').addEventListener('click', function (ev) {
+      if (ev.target.closest('a')) useRoute(true);
+    });
     $('btnGmaps').addEventListener('click', function () {
       var c = gmapsChunks();
       if (!c.length) { toast('Plan a route first.', 'err'); return; }
+      useRoute(true);
       window.open(c[0], '_blank', 'noopener');
       if (c.length > 1) toast('Opened part 1 of ' + c.length + ' - the rest are linked below.', null, 5000);
     });
-    $('btnExport').addEventListener('click', exportExcel);
+    $('btnExport').addEventListener('click', function () { exportExcel(); useRoute(true); });
     $('btnCopy').addEventListener('click', function () {
       var txt = itineraryText();
       if (!txt) { toast('Plan a route first.', 'err'); return; }
+      useRoute(true);
       if (navigator.clipboard) {
         navigator.clipboard.writeText(txt).then(function () { toast('Itinerary copied.', 'ok'); })
           .catch(function () { toast('Copy failed.', 'err'); });
@@ -1522,6 +1583,7 @@
     });
     $('btnPrint').addEventListener('click', function () {
       if (!state.route) { toast('Plan a route first.', 'err'); return; }
+      useRoute(true);
       showTab('route'); setTimeout(function () { window.print(); }, 120);
     });
   }
