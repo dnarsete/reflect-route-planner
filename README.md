@@ -19,27 +19,115 @@ there is no build step.
 
 | File | What it is |
 |---|---|
-| `index.html` | The screens: Stops, Route, Map, Help |
-| `app.js` | Import, geocoding, optimizer, scheduler, exports |
+| `index.html` | The screens: Find, Route, Map, Help |
+| `search.js` | Find: search, live filters, results list, deleting saved accounts |
+| `paste.js` | Website reading, Prollenium, account-file upload (Excel, CSV, JSON) |
+| `app.js` | Geocoding, optimizer, scheduler, Route and Map, exports |
 | `styles.css` | Theme, matched to the Reflect CRM (navy / burnt sienna) |
 | `serve.py` | Local test server on port 5176 |
 
-## The spreadsheet
+## Account files
 
-One row per stop. Headers can be named loosely — `Account Name`, `Street
-Address` and `Phone Number` all get matched automatically, and anything the
-app guesses wrong can be remapped before importing.
+On Find, **Choose a file** takes Excel (.xlsx, .xls), CSV or a JSON brand list.
+Headers can be named loosely: `Account Name`, `Street Address` and `Zip Code`
+all get matched, and a title row above the headers is skipped.
 
 | Column | Required | Notes |
 |---|---|---|
-| Name | no | Falls back to the address |
-| Address | **yes** | Street line; `City` / `State` / `Zip` are joined onto it if present |
+| Name | **yes** | |
+| Address | yes | Street line; or the whole address in one cell, which is split |
+| Suite, City, State, Zip | no | Used when present |
 | Phone | no | Becomes a tap-to-call button |
-| Minutes | no | Time needed at that stop; otherwise the default from the Timing card |
-| Time | no | A fixed appointment, e.g. `11:00` or `2:30 PM` |
-| Notes | no | Shown on the stop card and in the export |
+| Specialty | no | Otherwise guessed from the name |
 
-**Download template** on the Stops tab writes a correctly-shaped file.
+Opening hours come from a column per weekday (`Monday` ... `Sunday`, with text
+such as `9:30am - 5:00pm`, `8-12, 1-5` or `Closed`) or from one `Hours` column
+(`Mon-Fri 9am-5pm; Sat 9-12; Sun closed`). `Contact for hours` is kept as
+unknown. When some days are given, a day left out counts as closed.
+Uploading a file again fills in or updates the hours of accounts that are
+already saved.
+
+Addresses without coordinates are looked up; any that cannot be found are
+left out and named. **Download template** writes a correctly shaped file.
+
+## Opening hours on the route
+
+For the **Day of the route** chosen on Find, each stop shows its hours. The
+planner waits for a practice to open rather than arrive early, and flags a
+stop that would be closed by the planned time. An account whose hours say it
+is closed all that day is flagged "Closed on Tuesdays, left off the route" in
+the Find list, its tick box is locked, and it never goes on the route; the
+next closest ticked account takes its place. Pick a day it is open and it
+comes back as it was.
+
+The route is planned for the next date that falls on the chosen day,
+counting today (Tuesday picked on a Friday is the following Tuesday). Find
+shows that date under the day and the itinerary names it. A stop with no
+hours says so and links to the practice's website.
+
+### How the order is chosen
+
+The planner follows the usual set-up for routing with time windows: opening
+hours (and any fixed appointment) must be kept, and under that the day with
+the least driving and waiting wins. **Order the day** is a preference on top
+of that, not a strict rule: *Nearest first* (start close, work outwards) or
+*Finish near home* (start furthest, work back). Each mile driven the wrong
+way counts as 3 minutes of extra driving, so the planner steps back only when
+that clearly saves driving, and never crosses town just to keep every stop
+further out than the last.
+
+## Past routes
+
+Routes are not saved while you are only looking: changing the day, ticks or
+settings re-plans without saving. A route is saved under the date it is for
+when you press **Save route** on Route, or use it (Open in Google Maps, a
+Google Maps part link, Export itinerary, Copy itinerary or Print). Each route
+is saved once; re-plan and use it again and that is saved as another route,
+so one date can hold several. Past routes lists them newest date first, with
+the time each was saved.
+
+If an older database allows only one route per date, saving a second one says
+so. Run this once in the Supabase SQL editor to allow several:
+
+```sql
+do $$
+declare c text;
+begin
+  for c in select conname from pg_constraint
+           where conrelid = 'public.routes'::regclass and contype = 'u' loop
+    execute format('alter table public.routes drop constraint %I', c);
+  end loop;
+  for c in select indexname from pg_indexes
+           where schemaname = 'public' and tablename = 'routes'
+             and indexdef ilike 'create unique index%' and indexname not like '%pkey' loop
+    execute format('drop index public.%I', c);
+  end loop;
+end $$;
+```
+
+## Deleting saved accounts
+
+**Manage**, next to "My saved accounts" on Find, lists every saved account with
+a filter box, no search needed. Each one there, and each saved account in the
+Find results, has a **Delete** button. It removes the account from the
+`candidates` table in Supabase for good (past routes keep
+their own copy of each stop). Supabase only allows it if the table has a
+delete policy; if the button reports that nothing was deleted, run this once
+in the Supabase SQL Editor:
+
+    create policy "Owners can delete their candidates"
+      on public.candidates for delete
+      to authenticated
+      using (owner_id = auth.uid());
+
+Uploading hours for accounts already saved updates them, which needs an
+update policy. If the upload says Supabase did not allow it, run:
+
+    create policy "Owners can update their candidates"
+      on public.candidates for update
+      to authenticated
+      using (owner_id = auth.uid())
+      with check (owner_id = auth.uid());
 
 ## How the route is chosen
 

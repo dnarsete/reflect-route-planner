@@ -1,4 +1,4 @@
-/* Reflect Route Planner — paste accounts in from directory sites
+ /* Reflect Route Planner — paste accounts in from directory sites
 
    Up to ten sources per sweep. Run the same search on each site, paste
    the results into a slot, then cross-reference: rows that appear on
@@ -192,11 +192,20 @@
     };
   }
 
+  /* The first two words of a name: enough to see that "Beauty Blade
+     Plastic Ssurgery" and "Beauty Blade Plastic Surgery" are one practice,
+     without merging two businesses that share a building. */
+  function nameStem(n) { return normName(n).split(' ').slice(0, 2).join(' '); }
+
   function sameRow(a, b) {
     var ka = keys(a), kb = keys(b);
     if (ka.phone && ka.phone === kb.phone) return 'phone';
     if (ka.addr !== '||' && ka.addr === kb.addr) return 'address';
     if (normName(a.name) && ka.name === kb.name) return 'name';
+    /* "425 South Cherry street Ste 160" and "425 S Cherry St Suite 160":
+       same number and ZIP, and the same practice by name */
+    if (streetNum(a.street) && ka.addrNoSuite === kb.addrNoSuite &&
+        nameStem(a.name).indexOf(' ') > 0 && nameStem(a.name) === nameStem(b.name)) return 'address';
     return null;
   }
 
@@ -478,67 +487,392 @@
     return out;
   }
 
+  /* ---------------- account files: JSON, Excel, CSV ---------------- */
+
+  /* Column names people actually use, most specific first. Short hints
+     only count as an exact match, so "st" is a State column and never the
+     "st" inside "Street". */
+  var COL_HINTS = {
+    name:      ['name', 'account', 'account name', 'practice', 'practice name', 'business', 'company', 'clinic', 'customer', 'client'],
+    address:   ['address', 'street', 'street address', 'address 1', 'address1', 'addr'],
+    suite:     ['suite', 'ste', 'unit', 'address 2', 'address2'],
+    city:      ['city', 'town'],
+    state:     ['state', 'province', 'st'],
+    zip:       ['zip', 'zipcode', 'zip code', 'postal', 'postal code', 'postcode'],
+    phone:     ['phone', 'telephone', 'tel', 'phone number', 'mobile', 'cell'],
+    website:   ['website', 'web', 'url', 'site'],
+    specialty: ['specialty', 'speciality', 'type', 'category'],
+    lat:       ['lat', 'latitude'],
+    lng:       ['lng', 'lon', 'long', 'longitude'],
+    /* opening hours: a column per weekday, or one Hours column */
+    mon:       ['monday', 'mon'],
+    tue:       ['tuesday', 'tue', 'tues'],
+    wed:       ['wednesday', 'wed'],
+    thu:       ['thursday', 'thu', 'thur', 'thurs'],
+    fri:       ['friday', 'fri'],
+    sat:       ['saturday', 'sat'],
+    sun:       ['sunday', 'sun'],
+    hours:     ['opening hours', 'business hours', 'open hours', 'hours']
+  };
+  var DAYS7 = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  var COL_ORDER = ['lat', 'lng', 'zip', 'state', 'city', 'suite', 'phone', 'website', 'specialty']
+    .concat(DAYS7, ['hours', 'address', 'name']);
+
+  function mapColumns(headers) {
+    var lower = headers.map(function (h) { return String(h || '').toLowerCase().trim(); });
+    var used = {}, map = {};
+    function take(key, exact) {
+      var hints = COL_HINTS[key];
+      for (var j = 0; j < hints.length; j++) {
+        for (var i = 0; i < lower.length; i++) {
+          if (used[i] || !lower[i]) continue;
+          var hit = exact || hints[j].length <= 3 ? lower[i] === hints[j] : lower[i].indexOf(hints[j]) >= 0;
+          if (hit) { used[i] = true; map[key] = i; return true; }
+        }
+      }
+      return false;
+    }
+    COL_ORDER.forEach(function (k) { take(k, true); });         // exact names first
+    COL_ORDER.forEach(function (k) { if (!(k in map)) take(k, false); });
+    return map;
+  }
+
+  /* Spreadsheets often carry a title or a blank row above the headings,
+     so the heading row is the one in the first 15 that names the most
+     known columns. */
+  function sheetAccounts(ws) {
+    var aoa = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: false });
+    var best = -1, bestScore = 0, bestMap = null;
+    for (var i = 0; i < Math.min(aoa.length, 15); i++) {
+      var m = mapColumns(aoa[i] || []);
+      var score = Object.keys(m).length;
+      if ('name' in m && score > bestScore) { best = i; bestScore = score; bestMap = m; }
+    }
+    if (best < 0) return null;
+    var out = [];
+    aoa.slice(best + 1).forEach(function (r) {
+      function cell(k) { return (k in bestMap) ? clean(String(r[bestMap[k]] == null ? '' : r[bestMap[k]])) : ''; }
+      if (!cell('name')) return;
+      var row = {
+        name: cell('name'), address: cell('address'), suite: cell('suite'),
+        city: cell('city'), state: cell('state'), zip: cell('zip'),
+        phone: cell('phone'), website: cell('website'), specialty: cell('specialty'),
+        lat: cell('lat'), lng: cell('lng'), hoursText: cell('hours'), dayText: {}
+      };
+      DAYS7.forEach(function (d) { if (d in bestMap) row.dayText[d] = cell(d); });
+      out.push(row);
+    });
+    return out;
+  }
+
+  /* ---------------- opening hours from a file ---------------- */
+
+  /* "9:30am", "9", "17:00", "5 PM" -> minutes after midnight. Without am/pm,
+     an hour before 7 is taken as afternoon when it ends a period
+     ("9-5" is 9am to 5pm). */
+  function clockMin(txt, isEnd, startMin) {
+    var m = /^(\d{1,2})(?::|\.)?(\d{2})?\s*(a\.?m\.?|p\.?m\.?|a|p)?$/i.exec(String(txt).trim());
+    if (!m) return null;
+    var h = +m[1], mi = +(m[2] || 0), ap = (m[3] || '').toLowerCase().charAt(0);
+    if (h > 24 || mi > 59) return null;
+    if (ap === 'p' && h < 12) h += 12;
+    if (ap === 'a' && h === 12) h = 0;
+    var t = h * 60 + mi;
+    if (!ap && isEnd && startMin != null && t <= startMin && h < 12) t += 12 * 60;
+    return t;
+  }
+
+  function hm(t) { return ('0' + Math.floor(t / 60)).slice(-2) + ':' + ('0' + (t % 60)).slice(-2); }
+
+  /* One day's text: "9:30am - 5:00pm", "8-12, 1-5", "Closed". Returns a list
+     of ["HH:MM","HH:MM"] (empty for closed), or null when it says nothing
+     usable ("Contact for hours", blank, "By appointment"). */
+  function parsePeriods(txt) {
+    txt = String(txt || '').trim();
+    if (!txt) return null;
+    if (/^closed\b/i.test(txt)) return [];
+    var out = [];
+    txt.split(/\s*(?:,|;|&|\band\b)\s*/i).forEach(function (part) {
+      var m = /^(.+?)\s*(?:-|\u2013|\u2014|to)\s*(.+)$/i.exec(part.trim());
+      if (!m) return;
+      var a = clockMin(m[1], false), b = clockMin(m[2], true, a);
+      if (a == null || b == null) return;
+      /* "9-5pm": the am/pm on the end only */
+      if (/p/i.test(m[2]) && !/[ap]/i.test(m[1]) && a + 12 * 60 < b) a += 12 * 60;
+      if (b > a) out.push([hm(a), hm(b)]);
+    });
+    return out.length ? out : null;
+  }
+
+  var DAY_WORD = { mon: 'mon', monday: 'mon', tue: 'tue', tues: 'tue', tuesday: 'tue',
+    wed: 'wed', weds: 'wed', wednesday: 'wed', thu: 'thu', thur: 'thu', thurs: 'thu', thursday: 'thu',
+    fri: 'fri', friday: 'fri', sat: 'sat', saturday: 'sat', sun: 'sun', sunday: 'sun' };
+  var DAY_RE = '(?:mon(?:day)?|tue(?:s(?:day)?)?|wed(?:s|nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)';
+
+  /* One Hours cell: "Mon-Fri 9am-5pm; Sat 9-12; Sun closed". A day range
+     ("Mon-Fri") covers the days between. Text with no day names says
+     nothing about which days, so it is not used. */
+  function parseHoursText(txt) {
+    var h = {}, any = false;
+    String(txt || '').split(/\s*(?:;|\n|\|)\s*/).forEach(function (seg) {
+      var re = new RegExp('^(' + DAY_RE + '(?:\\s*(?:-|\u2013|to|,|&|and)\\s*' + DAY_RE + ')*)\\.?\\s*:?\\s*(.*)$', 'i');
+      var m = re.exec(seg.trim());
+      if (!m) return;
+      var periods = parsePeriods(m[2]);
+      if (periods === null) return;
+      var days = [];
+      m[1].toLowerCase().split(/\s*(?:,|&|and)\s*/).forEach(function (bit) {
+        var r = bit.split(/\s*(?:-|\u2013|to)\s*/);
+        var a = DAY_WORD[r[0]], b = DAY_WORD[r[r.length - 1]];
+        if (!a || !b) return;
+        for (var i = DAYS7.indexOf(a); ; i = (i + 1) % 7) {
+          days.push(DAYS7[i]);
+          if (DAYS7[i] === b || days.length > 7) break;
+        }
+      });
+      days.forEach(function (d) { h[d] = periods; any = true; });
+    });
+    return any ? h : null;
+  }
+
+  /* Day columns first, then a single Hours column. Days the file gives as
+     closed are kept as closed; days it says nothing usable about are left
+     out, and days it gives as "Contact for hours" are kept as null
+     (unknown). The app reads a missing day, when other days are listed,
+     as closed - so a file that only gives Mon-Fri reads as shut at
+     weekends. */
+  function hoursFromRow(r) {
+    var h = {}, any = false;
+    if (r.dayText) DAYS7.forEach(function (d) {
+      if (!(d in r.dayText)) return;
+      var p = parsePeriods(r.dayText[d]);
+      if (p !== null) { h[d] = p; any = true; }
+      /* "Contact for hours", "By appointment": that day is unknown, not
+         closed - kept as null so it is not read as shut */
+      else if (clean(r.dayText[d])) h[d] = null;
+    });
+    if (!any && r.hoursText) return parseHoursText(r.hoursText);
+    if (!any && r.hours && typeof r.hours === 'object' && !Array.isArray(r.hours)) return r.hours;   // JSON already in the app's shape
+    return any ? h : null;
+  }
+
+  /* One address cell such as "314 4th St Ste H, Castle Rock, CO 80104"
+     is split into its parts when there are no City or Zip columns. */
+  function splitAddress(a) {
+    var m = a.match(/^(.*?),\s*([^,]+?)\s*,?\s+([A-Za-z]{2})\.?\s+(\d{5})(?:-\d{4})?\s*$/);
+    if (!m) return null;
+    return { street: m[1], city: m[2], state: m[3].toUpperCase(), zip: m[4] };
+  }
+
+  function zip5(z) {
+    z = String(z || '').trim();
+    if (/^\d{3,4}$/.test(z)) z = ('00000' + z).slice(-5);     // Excel drops leading zeros
+    return (z.match(/\d{5}/) || [''])[0];
+  }
+
+  /* JSON lists and spreadsheets come in different shapes; both become
+     one shape here, so the rest of the loader is the same for both. */
+  function normalize(r, source) {
+    /* JSON can hold numbers where text is expected (a ZIP, a phone) */
+    function clean(x) { return (x == null ? '' : String(x)).replace(/\s+/g, ' ').trim(); }
+    var name = clean(r.Name || r.name);
+    if (!name) return null;
+    var street = clean(r.Address || r.address || r.street);
+    var city = clean(r.City || r.city), state = clean(r.State || r.state), zip = zip5(r.Zip || r.zip);
+    if (street && !city && !zip) {
+      var sp = splitAddress(street);
+      if (sp) { street = sp.street; city = sp.city; state = sp.state; zip = sp.zip; }
+    }
+    var spec = clean(r.Specialty || r.specialty);
+    var la = parseFloat(r.lat), ln = parseFloat(r.lng);
+    return {
+      name: name, street: street || '', suite: clean(r.Suite || r.suite) || '',
+      city: city, state: state, zip: zip,
+      phone: clean(r.Phone || r.phone),
+      website: clean(r.Website || r.website),
+      source: (clean(r.Brand || r.brand) || source) + ' list',
+      specialty: spec ? spec.split(/\s*[,;/]\s*/).filter(Boolean) : inferSpecialty(name),
+      lat: isFinite(la) ? la : null,
+      lng: isFinite(ln) ? ln : null,
+      hours: hoursFromRow(r)
+    };
+  }
+
+  function readAccountFile(file) {
+    var isSheet = /\.(xlsx|xlsm|xls|csv)$/i.test(file.name);
+    var base = file.name.replace(/\.[^.]+$/, '');
+    return new Promise(function (resolve, reject) {
+      var fr = new FileReader();
+      fr.onerror = function () { reject(new Error('That file could not be opened.')); };
+      fr.onload = function () {
+        if (!isSheet) {
+          var rows;
+          try { rows = JSON.parse(fr.result); } catch (e) { return reject(new Error('That file is not valid JSON.')); }
+          if (!Array.isArray(rows)) return reject(new Error('Expected a list of accounts.'));
+          return resolve({ rows: rows, source: 'Brand' });
+        }
+        if (!window.XLSX) return reject(new Error('The spreadsheet reader did not load. Reload the page and try again.'));
+        var wb;
+        try { wb = XLSX.read(new Uint8Array(fr.result), { type: 'array' }); }
+        catch (e) { return reject(new Error('That spreadsheet could not be read.')); }
+        /* the first sheet that has a Name column */
+        for (var i = 0; i < wb.SheetNames.length; i++) {
+          var got = sheetAccounts(wb.Sheets[wb.SheetNames[i]]);
+          if (got) {
+            if (!got.length) return reject(new Error('That file has no accounts in it.'));
+            return resolve({ rows: got, source: base });
+          }
+        }
+        reject(new Error('No Name column found. The first row should have headings such as Name, Address, City, State, Zip, Phone.'));
+      };
+      if (isSheet) fr.readAsArrayBuffer(file); else fr.readAsText(file);
+    });
+  }
+
+  /* A ready-made sheet with the headings the loader looks for. */
+  function downloadTemplate() {
+    if (!window.XLSX) { msg('The spreadsheet tool did not load. Reload the page and try again.', 'err'); return; }
+    var ws = XLSX.utils.aoa_to_sheet([
+      ['Name', 'Address', 'Suite', 'City', 'State', 'Zip', 'Phone', 'Specialty', 'Website',
+       'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'],
+      ['Example Med Spa', '314 4th St', 'Ste H', 'Castle Rock', 'CO', '80104', '(303) 555-0100', 'Med spa',
+       'https://www.example.com', 'Closed', '9:30am - 5:00pm', '9:30am - 5:00pm', '9:30am - 6:00pm',
+       '9:30am - 4:00pm', '9:00am - 12:00pm', 'Closed']
+    ]);
+    ws['!cols'] = [{ wch: 28 }, { wch: 26 }, { wch: 8 }, { wch: 16 }, { wch: 6 }, { wch: 8 }, { wch: 16 }, { wch: 16 },
+                   { wch: 26 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
+    var wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Accounts');
+    XLSX.writeFile(wb, 'Account list template.xlsx');
+  }
+
   function importBrandFile(file) {
     var user = window.RP_AUTH && window.RP_AUTH.user;
     var db = window.RP_DB;
     if (!user || !db) { msg('Sign in first.', 'err'); return; }
 
-    var fr = new FileReader();
-    fr.onload = function () {
-      var rows;
-      try { rows = JSON.parse(fr.result); } catch (e) { msg('That file is not valid JSON.', 'err'); return; }
-      if (!Array.isArray(rows)) { msg('Expected a list of accounts.', 'err'); return; }
-
-      var known = {};
+    readAccountFile(file).then(function (got) {
+      var known = {}, savedByKey = {};
       ((window.RP_FIND && window.RP_FIND.all()) || []).forEach(function (c) {
-        known[(c.name || '').toLowerCase() + '|' + (c.zip || '')] = true;
+        var key = (c.name || '').toLowerCase() + '|' + (c.zip || '');
+        known[key] = true;
+        savedByKey[key] = c;
       });
 
-      var batch = [];
-      rows.forEach(function (r) {
-        var name = r.Name || r.name;
-        if (!name) return;
-        var zip = String(r.Zip || r.zip || '').slice(0, 5);
-        var k = name.toLowerCase() + '|' + zip;
-        if (known[k]) return;
+      /* An account already saved is not added again - but if the file has
+         its opening hours and the saved copy's differ, the hours are
+         updated, so uploading a file with hours fills them in. */
+      var fresh = [], hoursUpdates = [];
+      got.rows.forEach(function (raw) {
+        var r = normalize(raw, got.source);
+        if (!r) return;
+        var k = r.name.toLowerCase() + '|' + r.zip;
+        if (known[k]) {
+          var c = savedByKey[k];
+          if (c && r.hours && JSON.stringify(c.hours || null) !== JSON.stringify(r.hours)) {
+            hoursUpdates.push({ id: c.id, name: c.name, hours: r.hours });
+          }
+          return;
+        }
         known[k] = true;
-
-        var la = parseFloat(r.lat), ln = parseFloat(r.lng);
-        batch.push({
-          owner_id: user.id,
-          name: name,
-          street: r.Address || r.address || null,
-          city: r.City || r.city || null,
-          state: r.State || r.state || null,
-          zip: zip || null,
-          phone: (r.Phone || r.phone || '').trim() || null,
-          website: r.Website || r.website || null,
-          source: (r.Brand || r.brand || 'Brand list') + ' list',
-          specialty: inferSpecialty(name),
-          lat: isFinite(la) ? la : null,
-          lng: isFinite(ln) ? ln : null,
-          geocode_quality: isFinite(la) ? 'from_list' : null
-        });
+        fresh.push(r);
       });
 
-      if (!batch.length) { msg('Nothing new in that file - all of it is already loaded.', 'ok'); return; }
-
-      msg('Loading ' + batch.length + ' accounts…');
-      var chunks = [], i;
-      for (i = 0; i < batch.length; i += 100) chunks.push(batch.slice(i, i + 100));
-
-      chunks.reduce(function (pr, chunk) {
-        return pr.then(function () { return db.from('candidates').insert(chunk); });
-      }, Promise.resolve())
-        .then(function () {
-          msg('Loaded ' + batch.length + ' accounts.', 'ok');
-          if (window.RP_FIND && window.RP_FIND.reload) window.RP_FIND.reload();
-        })
-        .catch(function (e) {
-          msg('Load failed: ' + ((e && e.message) || 'unknown error'), 'err');
+      var hoursNote = '';
+      var updating = hoursUpdates.reduce(function (pr, u) {
+        return pr.then(function (n) {
+          return db.from('candidates').update({ hours: u.hours }).eq('id', u.id).select('id').then(function (res) {
+            return n + ((res && !res.error && res.data && res.data.length) ? 1 : 0);
+          });
         });
-    };
-    fr.readAsText(file);
+      }, Promise.resolve(0)).then(function (n) {
+        if (n) hoursNote = ' Updated opening hours for ' + n + ' saved account' + (n === 1 ? '' : 's') + '.';
+        if (hoursUpdates.length && n < hoursUpdates.length) {
+          hoursNote += ' Supabase did not allow updating hours for ' + (hoursUpdates.length - n) +
+                       ' (the candidates table needs an update policy; see the README).';
+        }
+        return n;
+      });
+
+      return updating.then(function (nUpdated) {
+      if (!fresh.length) {
+        msg('Nothing new in that file - all of it is already loaded.' + hoursNote, 'ok');
+        if (nUpdated && window.RP_FIND && window.RP_FIND.reload) {
+          return window.RP_FIND.reload().then(function () {
+            if (window.RP_FIND.searchSaved) window.RP_FIND.searchSaved('Nothing new in that file - all of it is already loaded.' + hoursNote);
+          });
+        }
+        return;
+      }
+
+      /* Rows without coordinates are looked up, the same way as accounts
+         read off a website. One that cannot be placed would never show in
+         a search, so it is left out and named instead. */
+      var need = fresh.filter(function (r) { return r.lat == null; });
+      var lookup = need.length && window.RP_FIND && window.RP_FIND.geocodeAll
+        ? (msg('Locating ' + need.length + ' address' + (need.length === 1 ? '' : 'es') + '…'),
+           window.RP_FIND.geocodeAll(need, function (d, n) { msg('Locating ' + d + ' of ' + n + '…'); }))
+        : Promise.resolve();
+
+      return lookup.then(function () {
+        var placed = fresh.filter(function (r) { return typeof r.lat === 'number'; });
+        var lost = fresh.filter(function (r) { return typeof r.lat !== 'number'; });
+        if (!placed.length) {
+          msg('Nothing loaded. ' + (lost.length === 1 ? 'The one new account could not be located: '
+                                                     : 'None of the ' + lost.length + ' new accounts could be located: ') +
+              '' + lost.slice(0, 5).map(function (r) { return r.name; }).join(', ') +
+              (lost.length > 5 ? '…' : '') + '. Check that each row has a street and a city or ZIP.', 'err');
+          return;
+        }
+        var batch = placed.map(function (r) {
+          return {
+            owner_id: user.id, name: r.name,
+            street: r.street || null, suite: r.suite || null,
+            city: r.city || null, state: r.state || null, zip: r.zip || null,
+            phone: r.phone || null, website: r.website || null,
+            source: r.source, specialty: r.specialty,
+            hours: r.hours || null,
+            lat: r.lat, lng: r.lng,
+            geocode_quality: r.geocode_quality || 'from_list'
+          };
+        });
+
+        var many = batch.length === 1 ? ' account' : ' accounts';
+        msg('Loading ' + batch.length + many + '…');
+        var chunks = [];
+        for (var i = 0; i < batch.length; i += 100) chunks.push(batch.slice(i, i + 100));
+        return chunks.reduce(function (pr, chunk) {
+          return pr.then(function () {
+            return db.from('candidates').insert(chunk).then(function (res) {
+              if (res && res.error) throw new Error(res.error.message || 'the database refused it');
+            });
+          });
+        }, Promise.resolve()).then(function () {
+          var withHours = placed.filter(function (r) { return r.hours; }).length;
+          var note = 'Loaded ' + batch.length + many + '.' +
+            (withHours < batch.length ? ' ' + (withHours ? withHours + ' with opening hours, ' + (batch.length - withHours) + ' without.' : 'None had opening hours.') : '') +
+            hoursNote;
+          if (lost.length) {
+            note += ' ' + lost.length + ' could not be located and ' + (lost.length === 1 ? 'was' : 'were') +
+                    ' left out: ' + lost.slice(0, 5).map(function (r) { return r.name; }).join(', ') +
+                    (lost.length > 5 ? '…' : '') + '.';
+          }
+          msg(note, lost.length ? 'warn' : 'ok');
+          /* Show them: reload the list, and if a search area is set, search it
+             with saved accounts on, so the new accounts land on the list and
+             the route at once. */
+          if (window.RP_FIND && window.RP_FIND.reload) {
+            return window.RP_FIND.reload().then(function () {
+              if (window.RP_FIND.searchSaved) window.RP_FIND.searchSaved(note);
+            });
+          }
+        });
+      });
+      });
+    }).catch(function (e) {
+      var t = (e && e.message) || 'unknown error';
+      msg(/^(That|Expected|No Name|The spreadsheet)/.test(t) ? t : 'Load failed: ' + t, 'err');
+    });
   }
 
   /* ---------------- exports ---------------- */
@@ -576,6 +910,7 @@
     addSlot('BOTOX Cosmetic directory', 'https://www.botoxcosmetic.com/search');
     $('btnSrcAdd').addEventListener('click', function () { addSlot(); });
     $('btnBrandBrowse').addEventListener('click', function () { $('brandFile').click(); });
+    if ($('btnAcctTemplate')) $('btnAcctTemplate').addEventListener('click', downloadTemplate);
     $('brandFile').addEventListener('change', function (e) {
       var f = e.target.files && e.target.files[0];
       if (f) importBrandFile(f);

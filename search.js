@@ -16,7 +16,10 @@
     anchor: null,     /* {label, lat, lng, precise} */
     all: [],          /* saved candidates */
     excl: [],         /* chain name patterns */
-    results: []       /* what is on screen: {row, isNew, dist, sources, conflicts, flagged} */
+    results: [],      /* what is on screen: {row, isNew, dist, sources, conflicts, flagged, off} */
+    pool: null        /* everything the last search fetched, before the filters:
+                         {items, radius, remote, notes}. The filters in step 1
+                         are applied to this, so changing one is instant. */
   };
 
   var TIER = { 1: 'Esthetician', 2: 'RN', 3: 'NP / PA-C', 4: 'MD / DO' };
@@ -52,11 +55,25 @@
 
   /* ---------------- anchor ---------------- */
 
+  /* A place typed as a town and ZIP - "Denver, CO 80210" - is really the
+     ZIP. A free-text lookup answers with the town's centre instead (for
+     80210, downtown Denver, four miles north), which shifts every
+     distance and the start of the route. With a ZIP and no street
+     number, ask for the ZIP itself. A full street address is left to the
+     free-text lookup, which places it exactly. */
+  function zipOnly(text) {
+    var zip = (String(text).match(/\b(\d{5})(?:-\d{4})?\b/) || [])[1];
+    return zip && !/^\s*\d+[A-Za-z]?\s+\S/.test(text) ? zip : null;
+  }
+
   function geocodeAnchor(text) {
-    var url = 'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=1&countrycodes=us&q=' +
-              encodeURIComponent(text);
-    return fetch(url, { headers: { 'Accept': 'application/json' } })
-      .then(function (r) { return r.json(); })
+    var base = 'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=1&countrycodes=us&';
+    var zip = zipOnly(text);
+    function ask(query) {
+      return fetch(base + query, { headers: { 'Accept': 'application/json' } }).then(function (r) { return r.json(); });
+    }
+    return (zip ? ask('postalcode=' + zip) : Promise.resolve(null))
+      .then(function (j) { return (j && j.length) ? j : ask('q=' + encodeURIComponent(text)); })
       .then(function (j) {
         if (!j || !j.length) throw new Error('not found');
         var hit = j[0], ad = hit.address || {};
@@ -85,6 +102,7 @@
       S.anchor = { label: 'Current location', lat: pos.coords.latitude, lng: pos.coords.longitude, precise: true };
       $('findAnchor').value = 'Current location';
       msg('Anchored on your current location.', 'ok');
+      if (S.pool) runSearch();                   // every distance changed: search from here
     }, function () { msg('Could not get your location. Type an address instead.', 'err'); },
     { enableHighAccuracy: true, timeout: 10000 });
   }
@@ -99,6 +117,7 @@
       .then(function (res) {
         S.all = (res && res.data) ? res.data : [];
         $('savedCount').textContent = '(' + S.all.length + ')';
+        renderSaved();
         return db().from('exclusions').select('name_pattern');
       })
       .then(function (res) {
@@ -125,6 +144,45 @@
       specs: Array.prototype.slice.call(document.querySelectorAll('#findSpecs input:checked'))
                   .map(function (i) { return i.value; })
     };
+  }
+
+  /* ---------------- the day of the route ---------------- */
+
+  var DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+  var DAY_LONG = { mon: 'Monday', tue: 'Tuesday', wed: 'Wednesday', thu: 'Thursday',
+                   fri: 'Friday', sat: 'Saturday', sun: 'Sunday' };
+
+  /* The date the route is for: the next date that falls on the chosen
+     day, counting today. Tuesday picked on a Friday is next Tuesday. */
+  function routeDateFor(day) {
+    var want = DAY_KEYS.indexOf(day);
+    if (want < 0) return null;
+    var d = new Date();
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() + ((want - d.getDay() + 7) % 7));
+    return d;
+  }
+  function isoDate(d) {
+    return d ? d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' +
+               ('0' + d.getDate()).slice(-2) : null;
+  }
+  function showDayDate() {
+    var el = $('findDayDate'), d = routeDateFor($('findDay').value);
+    if (!el) return;
+    el.textContent = d ? 'Route for ' + d.toLocaleDateString(undefined,
+      { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' }) : '';
+  }
+
+  /* Closed that day, by the account's own listed hours: the day is listed
+     as closed, or other days are listed and this one is not. "Contact for
+     hours" (null) and no hours at all are unknown, not closed. The same
+     rule the Route page uses. */
+  function closedOn(c, day) {
+    var h = c && c.hours;
+    if (!day || !h || typeof h !== 'object' || !Object.keys(h).length) return false;
+    var iv = h[day];
+    if (iv === null) return false;
+    return !Array.isArray(iv) || !iv.length;
   }
 
   /* Applied to saved accounts and to anything read off a website alike. */
@@ -315,6 +373,7 @@
 
   function runSearch() {
     var btn = $('btnFindSearch');
+    if (S.searching) { S.searchAgain = true; return; }   // finish this one, then search again
     /* the anchor text drives the directories' own search URLs */
     var jobs = window.RP_SITES
       ? window.RP_SITES.gather({ location: clean($('findAnchor').value),
@@ -326,8 +385,19 @@
     if (!wantSaved && !jobs.length && !wantPro) {
       msg('Pick somewhere to look — your saved accounts, Prollenium, or a website.', 'err'); return;
     }
+    /* Nothing typed and no GPS fix: point at the box, not just a line of
+       text under the button that is easy to miss. */
+    if (!clean($('findAnchor').value) && !(S.anchor && S.anchor.label === 'Current location')) {
+      var box = $('findAnchor');
+      box.classList.add('invalid');
+      box.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      box.focus();
+      msg('Type where you want to search, or use your current location.', 'err');
+      return;
+    }
 
     btn.disabled = true;
+    S.searching = true;
     msg('Looking up that location…');
 
     ensureAnchor().then(function (a) {
@@ -347,7 +417,17 @@
       return Promise.all([siteWork, proWork]).then(function (both) {
         var out = both[0];
         var pro = both[1];
-        if (pro && pro.rows) out.sets.push(pro);
+        if (pro && pro.rows) {
+          /* Prollenium's pins do not always match the address it lists:
+             Specialty Dripps is pinned 1.4 mi from 80210 with a Highlands
+             Ranch address 12 mi away. The address is what the rep drives
+             to, so the pin is set aside and the address looked up, the
+             same as a row read off a website. */
+          pro.rows.forEach(function (r) {
+            if (r.street && (r.city || r.zip)) { r.lat = null; r.lng = null; }
+          });
+          out.sets.push(pro);
+        }
         else if (pro && pro.error) out.notes.push(pro.error);
         return out;
       });
@@ -355,11 +435,13 @@
       var p = params(), out = [];
       var pendingGeo = [], mergedSets = null, notes = fetched.notes;
 
+      /* Every saved account goes into the pool with its distance, filters
+         or not: the filters are applied afterwards, so loosening one later
+         brings accounts back without searching again. */
       if (wantSaved) {
         S.all.forEach(function (c) {
           if (typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
           var d = miles(S.anchor, c);
-          if (!passes(c, p, d)) return;
           out.push({ row: c, isNew: false, dist: d, sources: [c.source || 'saved'], conflicts: [], flagged: '' });
         });
       }
@@ -385,7 +467,6 @@
         (stage.merged || []).forEach(function (m) {
           if (m.match) return;                        /* already saved - the saved copy is listed */
           var d = (typeof m.row.lat === 'number') ? miles(S.anchor, m.row) : null;
-          if (!passes(m.row, p, d)) return;
           out.push({
             row: m.row, isNew: true, dist: d,
             sources: m.sources, conflicts: m.conflicts || [], flagged: m.flagged || ''
@@ -397,20 +478,92 @@
         if (b.dist == null) return -1;
         return a.dist - b.dist;
       });
-      S.results = out;
-      render();
-
-      var nNew = out.filter(function (x) { return x.isNew; }).length;
-      var dayCap = parseInt($('findMaxStops').value, 10) || 15;
-      var parts = [out.length + (out.length === 1 ? ' account' : ' accounts')];
-      if (out.length > dayCap) parts.push('a route takes the ' + dayCap + ' closest');
-      if (nNew) parts.push(nNew + ' new from websites');
-      if (notes.length) parts.push(notes.join(' · '));
-        msg(parts.join(' — '), notes.length ? 'warn' : 'ok');
+      /* A search that re-ran because a setting changed keeps your ticks:
+         an account you unticked stays unticked if it turns up again. */
+      if (S.pool) {
+        var wasOff = {};
+        S.pool.items.forEach(function (r) { if (r.off) wasOff[rowKey(r)] = true; });
+        out.forEach(function (r) { if (wasOff[rowKey(r)]) r.off = true; });
+      }
+      S.pool = {
+        items: out,
+        radius: p.radius,                        // how far out the websites were searched
+        remote: jobs.length > 0 || !!wantPro,    // whether anything came from outside
+        notes: notes
+      };
+      applyFilters();
       });
     }).catch(function (e) {
       msg((e && e.message) || 'Something went wrong.', 'err');
-    }).then(function () { btn.disabled = false; });
+    }).then(function () {
+      btn.disabled = false;
+      S.searching = false;
+      if (S.searchAgain) { S.searchAgain = false; runSearch(); }   // a change came in meanwhile
+    });
+  }
+
+  /* ---------------- filters, live ---------------- */
+
+  /* Radius, licence, specialty, chains and the open-that-day check are
+     applied to what the last search fetched, so changing one updates the
+     list at once - and the route follows, the same as unticking a row.
+     Accounts the filters hide keep their tick, so loosening a filter
+     brings them back as they were. */
+  function applyFilters() {
+    if (!S.pool) return;
+    var p = params();
+    S.results = S.pool.items.filter(function (r) { return passes(r.row, p, r.dist); });
+    render();
+
+    var out = S.results, notes = S.pool.notes || [];
+    var nNew = out.filter(function (x) { return x.isNew; }).length;
+    var dayCap = parseInt($('findMaxStops').value, 10) || 15;
+    var parts = [out.length + (out.length === 1 ? ' account' : ' accounts')];
+    /* Only accounts within reach count as hidden: the far side of the
+       state is not "hidden", it is just not near here. */
+    var hidden = S.pool.items.filter(function (r) {
+      return (r.dist == null || r.dist <= p.radius) && !passes(r.row, p, r.dist);
+    }).length;
+    if (hidden) parts.push(hidden + ' hidden by the filters');
+    if (out.length > dayCap) parts.push('a route takes the ' + dayCap + ' closest');
+    if (nNew) parts.push(nNew + ' new from websites');
+    if (notes.length) parts.push(notes.join(' · '));
+    var lead = S.loadNote ? S.loadNote + ' ' : '';
+    S.loadNote = '';
+    msg(lead + parts.join(' — '), notes.length || /left out/.test(lead) ? 'warn' : 'ok');
+
+    if (out.length) scheduleReplan(0);       // nothing ticked? the planner empties the day
+    else { window.RP_APP.clearRoute(); routeMsg(''); setViewRoute(false); }
+  }
+
+  /* The same account across two searches: saved ones by id, the rest by
+     name and ZIP. Used to keep what you unticked when the search re-runs. */
+  function rowKey(r) {
+    return r.row.id ? 'id:' + r.row.id
+                    : 'n:' + clean(r.row.name).toLowerCase() + '|' + (r.row.zip || '');
+  }
+
+  /* A filter changed. Most of the time that is a quick re-filter. Two
+     things need the search itself run again: a radius wider than the one
+     the websites were searched with (there may be accounts out there that
+     were never fetched), and a new "Search around" (every distance
+     changes). Those run on their own, after a short pause so typing or
+     stepping through radius values runs one search, not several. */
+  var researchTimer = null;
+
+  function filtersChanged(e) {
+    if (!S.pool) return;                         // nothing searched yet: settings wait for Find accounts
+    var id = e && e.target && e.target.id;
+    var p = params();
+    var anchorMoved = id === 'findAnchor';
+    var reachGrew = p.radius > S.pool.radius && S.pool.remote;
+    if (anchorMoved || reachGrew) {
+      msg(anchorMoved ? 'Searching around the new place…' : 'Searching further out…');
+      clearTimeout(researchTimer);
+      researchTimer = setTimeout(function () { runSearch(); }, 600);
+      return;
+    }
+    applyFilters();
   }
 
   /* ---------------- results ---------------- */
@@ -430,9 +583,11 @@
     empty.classList.add('hide');
     wrap.classList.remove('hide');
 
+    var dayKey = $('findDay').value;
     S.results.forEach(function (r, idx) {
       var tr = document.createElement('tr');
-      if (r.isNew) tr.className = 'row-new';
+      var shut = closedOn(r.row, dayKey);
+      tr.className = (r.isNew ? 'row-new' : '') + (shut ? ' row-closed' : '');
 
       function td(content, cls) {
         var c = document.createElement('td');
@@ -444,8 +599,15 @@
       }
 
       var cb = document.createElement('input');
-      cb.type = 'checkbox'; cb.checked = true;
+      cb.type = 'checkbox'; cb.checked = !r.off && !shut;
       cb.setAttribute('data-idx', String(idx));
+      /* A closed account cannot go on the route, so its box is locked.
+         Its own tick is kept: pick a day it is open and it comes back. */
+      if (shut) {
+        cb.disabled = true;
+        cb.title = 'Closed on ' + DAY_LONG[dayKey] + 's, so it is left off the route';
+      }
+      cb.addEventListener('change', function () { r.off = !cb.checked; scheduleReplan(); });
       td(cb);
 
       td(r.dist == null ? '—' : r.dist.toFixed(1));
@@ -455,7 +617,7 @@
         var inp = document.createElement('input');
         inp.className = 'name-edit';
         inp.value = r.row.name || '';
-        inp.addEventListener('change', function () { r.row.name = clean(inp.value); });
+        inp.addEventListener('change', function () { r.row.name = clean(inp.value); scheduleReplan(); });
         td(inp);
       } else {
         td(r.row.name);
@@ -468,9 +630,24 @@
 
       var notes = [];
       if (r.isNew) notes.push('new');
+      if (shut) notes.push('Closed on ' + DAY_LONG[dayKey] + 's, left off the route');
       if (r.flagged) notes.push(r.flagged);
       (r.conflicts || []).forEach(function (c) { notes.push(c.field + ': "' + c.a + '" vs "' + c.b + '"'); });
-      td(notes.join(' — '), notes.length > 1 ? 'warn-text' : 'muted');
+      td(notes.join('; '), (notes.length > 1 || shut) ? 'warn-text' : 'muted');
+
+      /* Saved accounts can be deleted. A row read off a website this search
+         is not saved yet, so there is nothing to delete: untick it instead. */
+      if (!r.isNew && r.row.id) {
+        var del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'icon-btn sm';
+        del.textContent = 'Delete';
+        del.title = 'Delete this account from your saved accounts';
+        del.addEventListener('click', function () { deleteAccount(r, del); });
+        td(del);
+      } else {
+        td('');
+      }
 
       body.appendChild(tr);
     });
@@ -479,75 +656,235 @@
       (S.results.length === 1 ? ' account found' : ' accounts found');
   }
 
-  /* Ticked rows become the day. Anything found on a website is saved to
-     the account list on the way through, so a site only has to be read
-     once - and then the route is planned outright, because step 1 already
-     knows where you are starting and when. */
-  function buildRoute() {
-    var picked = [];
-    Array.prototype.slice.call(document.querySelectorAll('#findBody input:checked'))
-      .forEach(function (cb) { picked.push(S.results[parseInt(cb.getAttribute('data-idx'), 10)]); });
+  /* ---------------- saved accounts: list and delete ---------------- */
 
-    if (!picked.length) { msg('Tick at least one account.', 'err'); return; }
+  /* Removes the account from Supabase for good, then from the list, the
+     manager and the route. Supabase answers a delete it is not allowed to
+     make with no error and no rows, so the deleted row is asked for back:
+     no row back means nothing was deleted, and the account stays. Past
+     routes keep their own copy of each stop, so they are not affected. */
+  function deleteSaved(id, name, btn, say) {
+    name = name || 'this account';
+    say = say || msg;
+    if (!window.confirm('Delete "' + name + '" from your saved accounts?\n\n' +
+                        'It is removed from Supabase and cannot be undone. Past routes are not affected.')) return;
+    if (!me() || !db()) { say('Sign in first.', 'err'); return; }
+
+    if (btn) btn.disabled = true;
+    say('Deleting "' + name + '"…');
+    db().from('candidates').delete().eq('id', id).select('id')
+      .then(function (res) {
+        if (res && res.error) throw new Error(res.error.message || 'Supabase refused it');
+        if (!res || !res.data || !res.data.length) {
+          throw new Error('Supabase did not delete it. The candidates table needs a delete policy ' +
+                          'for signed-in users (see "Deleting saved accounts" in the README).');
+        }
+        S.all = S.all.filter(function (c) { return c.id !== id; });
+        $('savedCount').textContent = '(' + S.all.length + ')';
+        renderSaved();
+        var onList = S.results.some(function (x) { return x.row.id === id; });
+        if (S.pool) S.pool.items = S.pool.items.filter(function (x) { return x.row.id !== id; });
+        S.results = S.results.filter(function (x) { return x.row.id !== id; });
+        say('Deleted "' + name + '".', 'ok');
+        if (onList) {
+          render();
+          if (S.results.length) scheduleReplan(0);
+          else { window.RP_APP.clearRoute(); routeMsg(''); setViewRoute(false); }
+        }
+      })
+      .catch(function (e) {
+        if (btn) btn.disabled = false;
+        say('Could not delete "' + name + '": ' + ((e && e.message) || 'unknown error'), 'err');
+      });
+  }
+
+  function deleteAccount(r, btn) { deleteSaved(r.row.id, r.row.name, btn); }
+
+  /* Every saved account, filtered as you type, each with Delete. Lets a
+     wrong or unwanted account go without searching around it first. */
+  function savedNote(text, kind) {
+    var el = $('savedNote');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'note' + (kind ? ' ' + kind : '');
+  }
+
+  function renderSaved() {
+    var body = $('savedBody');
+    if (!body || $('savedPanel').classList.contains('hide')) return;
+    var q = clean($('savedFilter').value).toLowerCase();
+    var list = S.all.filter(function (c) {
+      if (!q) return true;
+      return [c.name, c.street, c.city, c.zip].join(' ').toLowerCase().indexOf(q) >= 0;
+    }).sort(function (a, b) { return String(a.name || '').localeCompare(String(b.name || '')); });
+
+    body.innerHTML = '';
+    list.forEach(function (c) {
+      var tr = document.createElement('tr');
+      function td(t, cls) {
+        var cell = document.createElement('td');
+        if (cls) cell.className = cls;
+        if (t instanceof Node) cell.appendChild(t); else cell.textContent = t;
+        tr.appendChild(cell);
+      }
+      td(c.name || '(no name)');
+      td(fullAddress(c));
+      td(c.source || 'saved', 'muted');
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'icon-btn sm';
+      del.textContent = 'Delete';
+      del.addEventListener('click', function () { deleteSaved(c.id, c.name, del, savedNote); });
+      td(del);
+      body.appendChild(tr);
+    });
+    if (!S.all.length) savedNote('No saved accounts yet. Upload a file or find accounts on websites to add some.');
+    else if (!list.length) savedNote('No saved account matches "' + q + '".');
+    else if (!/^(Deleted|Deleting|Could not)/.test($('savedNote').textContent)) {
+      savedNote(q ? list.length + ' of ' + S.all.length + ' saved accounts' : S.all.length + ' saved accounts');
+    }
+  }
+
+  /* View route only does something once there is a route. */
+  function setViewRoute(on) {
+    var b = $('btnFindView');
+    if (b) b.disabled = !on;
+  }
+
+  /* ---------------- the route follows this list ---------------- */
+
+  /* Ticked rows are the day. There is no button to press: every change
+     on this page - ticking or unticking an account, renaming one, the
+     start time, calls in the day, where the day ends, the timing - asks
+     for a fresh plan, and Route and Map follow. Changes are gathered for
+     a moment first, so ticking several boxes in a row plans once. */
+  var replanTimer = null;
+
+  function routeMsg(text, kind) {
+    var el = $('findRouteMsg');
+    if (!el) return;
+    el.textContent = text || '';
+    el.className = 'note' + (kind ? ' ' + kind : '');
+  }
+
+  function scheduleReplan(delay) {
+    if (!S.results.length) return;             // nothing found yet - nothing to plan
+    clearTimeout(replanTimer);
+    routeMsg('Updating the route…');
+    replanTimer = setTimeout(planFromFind, delay == null ? 700 : delay);
+  }
+
+  /* The day is the ticked rows, less any that are closed on the route's
+     day: those are flagged in the list and never planned. */
+  function picked() {
+    var d = $('findDay').value;
+    return S.results.filter(function (r) { return !r.off && !closedOn(r.row, d); });
+  }
+
+  function planFromFind() {
+    var day = picked();
+    var app = window.RP_APP;
+
+    var dayKey = $('findDay').value;
+    var shutN = S.results.filter(function (r) { return !r.off && closedOn(r.row, dayKey); }).length;
+    var shutText = shutN + ' ticked account' + (shutN === 1 ? ' is' : 's are') + ' closed on ' +
+                   (DAY_LONG[dayKey] || 'that day') + ' and left off the route.';
+
+    if (!day.length) {
+      app.clearRoute();
+      setViewRoute(false);
+      routeMsg(shutN ? 'Every ticked account is closed on ' + (DAY_LONG[dayKey] || 'that day') +
+                       ', so there is no route. Pick another day, or tick other accounts.'
+                     : 'No accounts ticked, so there is no route. Tick accounts to plan one.', 'warn');
+      return;
+    }
 
     var endMode = $('findEndMode').value;
     var endAddr = clean($('findEndAddr').value);
     if (endMode === 'custom' && !endAddr) {
-      msg('Type where the day should end, or switch back to "Back where I started".', 'err');
+      routeMsg('Type where the day should end, or switch back to "Back where I started".', 'err');
       return;
     }
 
     /* A search can turn up a hundred accounts; a day holds about fifteen.
        Results are sorted by distance, so keeping the first N keeps the
-       tight cluster these routes are built on rather than a sprawl. */
+       tight cluster these routes are built on rather than a sprawl. Untick
+       one of those and the next closest moves up into the day. */
     var cap = parseInt($('findMaxStops').value, 10) || 15;
     var trimmed = 0;
-    if (picked.length > cap) {
-      trimmed = picked.length - cap;
-      picked = picked.slice(0, cap);
+    if (day.length > cap) {
+      trimmed = day.length - cap;
+      day = day.slice(0, cap);
     }
 
-    var fresh = picked.filter(function (r) { return r.isNew; });
+    /* Anything found on a website is saved to the account list on the way
+       through, so a site only has to be read once. Each row is saved once,
+       however many times the day is re-planned. */
+    var fresh = day.filter(function (r) { return r.isNew && !r.saved; });
     var user = me();
-
-    msg((trimmed ? 'Taking the ' + cap + ' closest — ' + trimmed + ' further out left off. ' : '') +
-        (fresh.length ? 'Saving ' + fresh.length + ' new account' + (fresh.length === 1 ? '' : 's') + '…' : 'Building the route…'));
-
     var save = (fresh.length && user && db())
-      ? db().from('candidates').insert(fresh.map(function (r) {
+      ? (fresh.forEach(function (r) { r.saved = true; }),
+         db().from('candidates').insert(fresh.map(function (r) {
           return {
             owner_id: user.id, name: r.row.name,
             street: r.row.street || null, suite: r.row.suite || null,
             city: r.row.city || null, state: r.row.state || null, zip: r.row.zip || null,
             phone: r.row.phone || null,
+            website: r.row.website || null,
+            hours: (r.row.hours && Object.keys(r.row.hours).length) ? r.row.hours : null,
             specialty: r.row.specialty || [],
             lat: (typeof r.row.lat === 'number') ? r.row.lat : null,
             lng: (typeof r.row.lng === 'number') ? r.row.lng : null,
             geocode_quality: r.row.geocode_quality || null,
             source: r.sources.join(' + ')
           };
+        })).then(function (res) {
+          if (res && res.error) fresh.forEach(function (r) { r.saved = false; });
+          else loadAll();
         }))
       : Promise.resolve();
+    save.catch(function () { fresh.forEach(function (r) { r.saved = false; }); });
 
-    save.catch(function () { /* a save failure must not cost you the route */ })
-      .then(function () {
-        window.RP_APP.setStops(picked.map(function (r) {
-          return {
-            name: r.row.name, address: fullAddress(r.row), phone: r.row.phone || '',
-            lat: r.row.lat, lng: r.row.lng
-          };
-        }));
-        if (fresh.length) loadAll();
-        msg('');
-        window.RP_APP.planWith({
-          startAddr: clean($('findAnchor').value) || 'Current location',
-          startLat: S.anchor ? S.anchor.lat : null,
-          startLng: S.anchor ? S.anchor.lng : null,
-          startTime: $('findStartTime').value || '09:00',
-          roundTrip: endMode === 'start',
-          endAddr: endMode === 'custom' ? endAddr : ''
-        });
+    /* The start is wherever "Search around" says now, which may have been
+       edited since the search ran. */
+    ensureAnchor().then(function (a) {
+      app.setStops(day.map(function (r) {
+        return {
+          name: r.row.name, address: fullAddress(r.row), phone: r.row.phone || '',
+          lat: r.row.lat, lng: r.row.lng,
+          hours: r.row.hours || null, website: r.row.website || ''
+        };
+      }));
+      return app.planWith({
+        startAddr: clean($('findAnchor').value) || 'Current location',
+        startLat: a.lat,
+        startLng: a.lng,
+        startTime: $('findStartTime').value || '09:00',
+        roundTrip: endMode === 'start',
+        endAddr: endMode === 'custom' ? endAddr : '',
+        routeDay: $('findDay').value,
+        routeDate: isoDate(routeDateFor($('findDay').value)),
+        orderMode: $('findOrder').value
       });
+    }).then(function (res) {
+      if (!res || res.superseded) return;        // a newer change is already being planned
+      if (!res.ok) { routeMsg('Route not updated: ' + res.error, 'err'); return; }
+      setViewRoute(true);
+      var r = res.route;
+      var n = r.items.length;
+      var mins = Math.round(r.finishMin) % 1440, h = Math.floor(mins / 60), m = mins % 60;
+      var finish = ((h % 12) || 12) + ':' + (m < 10 ? '0' : '') + m + (h < 12 ? ' AM' : ' PM');
+      var parts = ['Route updated: ' + n + ' stop' + (n === 1 ? '' : 's') + ', finishing ' + finish + '.'];
+      if (shutN) parts.push(shutText);
+      if (trimmed) parts.push(trimmed + ' ticked account' + (trimmed === 1 ? '' : 's') +
+                              ' further out left off to keep to ' + cap + ' calls.');
+      var missing = day.length - n;
+      if (missing > 0) parts.push(missing + ' address' + (missing === 1 ? '' : 'es') +
+                                  ' could not be located and ' + (missing === 1 ? 'is' : 'are') + ' not in the route.');
+      routeMsg(parts.join(' '), (trimmed || shutN || missing > 0) ? 'warn' : 'ok');
+    }).catch(function (e) {
+      routeMsg('Route not updated: ' + ((e && e.message) || 'something went wrong.'), 'err');
+    });
   }
 
   /* ---------------- excel ---------------- */
@@ -679,7 +1016,15 @@
 
     $('btnFindLocate').addEventListener('click', useMyLocation);
     $('btnFindSearch').addEventListener('click', runSearch);
-    $('btnFindAdd').addEventListener('click', buildRoute);
+    $('btnFindView').addEventListener('click', function () { window.RP_APP.showTab('route'); });
+    $('findAnchor').addEventListener('input', function () { $('findAnchor').classList.remove('invalid'); });
+    $('btnManageSaved').addEventListener('click', function () {
+      var panel = $('savedPanel'), open = panel.classList.toggle('hide') === false;
+      $('btnManageSaved').textContent = open ? 'Close' : 'Manage';
+      savedNote('');
+      if (open) { renderSaved(); $('savedFilter').focus(); }
+    });
+    $('savedFilter').addEventListener('input', function () { savedNote(''); renderSaved(); });
     $('btnFindExport').addEventListener('click', exportExcel);
     $('btnFindExcel').addEventListener('click', exportFound);
 
@@ -688,16 +1033,45 @@
     });
 
     $('btnFindAll').addEventListener('click', function () {
-      var boxes = document.querySelectorAll('#findBody input[type=checkbox]');
-      var anyOff = Array.prototype.slice.call(boxes).some(function (b) { return !b.checked; });
-      Array.prototype.slice.call(boxes).forEach(function (b) { b.checked = anyOff; });
+      var anyOff = S.results.some(function (r) { return r.off; });
+      S.results.forEach(function (r) { r.off = !anyOff; });
+      Array.prototype.slice.call(document.querySelectorAll('#findBody input[type=checkbox]'))
+        .forEach(function (b) { if (!b.disabled) b.checked = anyOff; });
+      scheduleReplan();
     });
+
+    /* Route settings re-plan the day straight away. */
+    ['findStartTime', 'findMaxStops', 'findEndMode', 'findEndAddr', 'findOrder', 'findDay'].forEach(function (id) {
+      $(id).addEventListener('change', function () { scheduleReplan(); });
+    });
+
+    /* Search settings change which accounts are on the list; the list
+       updates on its own, and the route follows it. */
+    ['findAnchor', 'findRadius', 'findTier', 'findDay', 'findChains', 'findOpen'].forEach(function (id) {
+      $(id).addEventListener('change', filtersChanged);
+    });
+    $('findDay').addEventListener('change', showDayDate);
+    showDayDate();
+    $('findSpecs').addEventListener('change', filtersChanged);
 
     $('findAnchor').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); runSearch(); }
     });
 
     window.RP_FIND = {
+      replan: function () { scheduleReplan(); },
+      geocodeAll: geocodeAll,
+      /* After an account file loads: search with saved accounts on, so the
+         new accounts land on the list and in the route straight away. */
+      searchSaved: function (note) {
+        $('useSaved').checked = true;
+        if (!clean($('findAnchor').value)) {
+          msg(note + ' Type where to search around, then press Find accounts to see them.', 'ok');
+          return;
+        }
+        S.loadNote = note;
+        runSearch();                             // your unticks carry over to the new list
+      },
       all: function () { return S.all; },
       reload: function () { return loadAll().then(render); }
     };
