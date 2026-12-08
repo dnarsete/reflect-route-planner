@@ -296,3 +296,27 @@ tr.row-closed td.warn-text { opacity: 1; }
 .hist-main{flex:1;min-width:0}
 .hist-main .nm{font-weight:600}
 .hist-main .ad{color:var(--muted);font-size:12px;line-height:1.45;overflow-wrap:anywhere}
+
+/* ===== Print: the route on paper =====
+   Dark text on white, no app chrome. The bottom bar is fixed to the screen,
+   so without this it prints across the middle of a page over a stop. The
+   buttons (Google Maps, Waze, Apple Maps, Call) do nothing on paper. */
+@media print{
+  :root{
+    --bg:#fff; --panel:#fff; --panel-2:#fff;
+    --line:#bbb; --line-strong:#888;
+    --text:#111; --muted:#444;
+    --ok:#166534; --warn:#92400e; --err:#991b1b; --info:#0369a1;
+    --shadow:none;
+  }
+  html,body{background:#fff !important;color:#111 !important}
+  header.top, footer.bottom-nav, #toast, #routeActions, #historyCard, .stop .acts{display:none !important}
+  main{padding:0;max-width:none}
+  .card, .stat, .stop{background:#fff !important;box-shadow:none !important;border-color:#bbb !important}
+  .stop{break-inside:avoid;page-break-inside:avoid}
+  .stop .nm, .time-col .t{color:#111 !important}
+  .pill{background:#fff !important;color:#111 !important;border-color:#888 !important}
+  a{color:#111 !important}
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+}
+
