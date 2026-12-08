@@ -1607,7 +1607,8 @@
           lng: (typeof r.lng === 'number') ? r.lng : null,
           geo: (typeof r.lat === 'number' && typeof r.lng === 'number') ? 'ok' : 'pending',
           hours: (r.hours && typeof r.hours === 'object') ? r.hours : null,
-          website: r.website || ''
+          website: r.website || '',
+          key: r.key || ''            // which Find row this stop came from
         });
         added++;
       });
@@ -1615,6 +1616,37 @@
       return added;
     },
     stopCount: function () { return state.stops.length; },
+
+    /* The route on screen, in visit order, for Find's Excel export. */
+    routeSnapshot: function () {
+      var r = state.route;
+      if (!r) return null;
+      var s = routeEnds(r);
+      return {
+        saved: r.engine === 'saved',
+        dateText: r.routeDate ? fmtDate(r.routeDate) : '',
+        dayName: DAY_NAME[state.settings.routeDay] || '',
+        startLabel: s.startAddr || '',
+        endLabel: s.roundTrip ? (s.startAddr || '') : (s.endAddr || ''),
+        roundTrip: !!s.roundTrip,
+        startTime: fmtTime(r.startMin),
+        finishTime: fmtTime(r.finishMin),
+        lastDrive: Math.round(r.lastDriveMin || 0),
+        lastMiles: r.lastDistM ? +miles(r.lastDistM).toFixed(1) : '',
+        totalDrive: Math.round(r.totalDriveMin || 0),
+        totalMiles: r.totalDistM ? +miles(r.totalDistM).toFixed(1) : '',
+        stops: r.items.map(function (it) {
+          return {
+            seq: it.seq, key: it.stop.key || '',
+            name: it.stop.name || '', address: it.stop.address || '', phone: it.stop.phone || '',
+            arrive: fmtTime(it.arrive), depart: fmtTime(it.depart),
+            drive: Math.round(it.driveMin || 0),
+            miles: it.distM ? +miles(it.distM).toFixed(1) : '',
+            hours: hoursCell(it), website: it.stop.website || ''
+          };
+        })
+      };
+    },
 
     /* Find builds a day, so it replaces the list rather than adding to
        it - otherwise yesterday's stops ride along and the count drifts. */
