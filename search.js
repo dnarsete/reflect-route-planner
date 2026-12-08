@@ -850,6 +850,7 @@
     ensureAnchor().then(function (a) {
       app.setStops(day.map(function (r) {
         return {
+          key: rowKey(r),
           name: r.row.name, address: fullAddress(r.row), phone: r.row.phone || '',
           lat: r.row.lat, lng: r.row.lng,
           hours: r.row.hours || null, website: r.row.website || ''
@@ -892,121 +893,143 @@
   /* The found list, in the shape the route sheets have always taken, with
      the search that produced it written across the top so the file still
      makes sense a month later. */
-  function exportFound() {
-    if (!S.results.length) { msg('Nothing to export yet.', 'err'); return; }
-    if (typeof XLSX === 'undefined') { msg('Spreadsheet library did not load. Reload the page.', 'err'); return; }
-
-    var p = params();
-    var specs = p.specs.length ? p.specs.join(', ') : 'any';
-    var tier = p.minTier ? TIER[p.minTier] + ' or above' : 'any, including unverified';
-
-    var aoa = [
-      ['Accounts found — ' + (S.anchor ? S.anchor.label : '')],
-      ['Within', p.radius + ' miles', '', 'Specialty', specs],
-      ['Minimum licence', tier, '', 'Chains', p.hideChains ? 'excluded' : 'included'],
-      ['Day', $('findDay').value, '', 'Open that day only', p.mustBeOpen ? 'yes' : 'no'],
-      [],
-      ['#', 'Account', 'Address', 'Suite', 'City', 'State', 'Zip', 'Phone',
-       'Specialty', 'Licence', 'Source', 'Miles', 'Located', 'Notes']
-    ];
-
-    S.results.forEach(function (r, i) {
-      var c = r.row;
-      var notes = [];
-      if (r.isNew) notes.push('new');
-      if (r.flagged) notes.push(r.flagged);
-      (r.conflicts || []).forEach(function (x) {
-        notes.push(x.field + ': "' + x.a + '" vs "' + x.b + '"');
-      });
-      aoa.push([
-        i + 1, c.name || '', c.street || '', c.suite || '', c.city || '', c.state || '',
-        c.zip || '', c.phone || '',
-        (c.specialty || []).join(', '),
-        c.cert_tier ? TIER[c.cert_tier] : 'unverified',
-        r.sources.join(' + '),
-        r.dist == null ? '' : +r.dist.toFixed(1),
-        c.geocode_quality || (typeof c.lat === 'number' ? 'yes' : 'not located'),
-        notes.join(' — ')
-      ]);
-    });
-
-    var ws = XLSX.utils.aoa_to_sheet(aoa);
-    ws['!cols'] = [{ wch: 4 }, { wch: 34 }, { wch: 30 }, { wch: 8 }, { wch: 18 }, { wch: 6 },
-                   { wch: 7 }, { wch: 15 }, { wch: 22 }, { wch: 14 }, { wch: 26 }, { wch: 7 },
-                   { wch: 13 }, { wch: 40 }];
-    var wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Accounts found');
-
-    var d = new Date();
-    var stamp = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
-    var where = (S.anchor && S.anchor.label ? S.anchor.label : 'search').split(',')[0].replace(/[^A-Za-z0-9 ]/g, '');
-    XLSX.writeFile(wb, 'Accounts found ' + where + ' ' + stamp + '.xlsx');
-    msg('Downloaded ' + S.results.length + ' accounts.', 'ok');
-  }
-
   /* ---------------- excel ---------------- */
 
   /* The ticked accounts as a spreadsheet, in the column order these route
      lists have always used. Chains are already excluded upstream; this is
      what you would hand a rep. */
+  /* One Excel file for the day. The first sheet is what was asked for: the
+     route in one column, in the order it is driven, and every account found
+     in a second column beside it, nearest first, each with why it is or is
+     not on the route. The details follow on their own sheets. */
   function exportExcel() {
-    var picked = [];
-    Array.prototype.slice.call(document.querySelectorAll('#findBody input:checked'))
-      .forEach(function (cb) { picked.push(S.results[parseInt(cb.getAttribute('data-idx'), 10)]); });
-    if (!picked.length) { msg('Tick at least one account to export.', 'err'); return; }
+    if (!S.results.length) { msg('Nothing to export yet. Find accounts first.', 'err'); return; }
+    if (typeof XLSX === 'undefined') { msg('Spreadsheet library did not load. Reload the page.', 'err'); return; }
 
     var p = params();
-    var rows = picked.map(function (r, i) {
-      var c = r.row;
-      return {
-        '#': i + 1,
-        'Account': c.name || '',
-        'Address': [c.street, c.suite && ('Ste ' + c.suite)].filter(Boolean).join(' '),
-        'City': c.city || '',
-        'State': c.state || '',
-        'Zip': c.zip || '',
-        'Phone': c.phone || '',
-        'Licensed clinician': c.clinicians || '',
-        'Licence': c.cert_tier ? TIER[c.cert_tier] : 'unverified',
-        'Specialty': (c.specialty || []).join(', '),
-        'Miles from anchor': r.dist == null ? '' : Number(r.dist.toFixed(1)),
-        'Website': c.website || '',
-        'Came from': r.sources.join(', ')
-      };
+    var app = window.RP_APP;
+    var snap = app && app.routeSnapshot ? app.routeSnapshot() : null;
+    var dayKey = $('findDay').value;
+    var dayLong = DAY_LONG[dayKey] || 'that day';
+
+    /* which Find row is which stop: by row key, or by name and address
+       for a route opened from Past routes */
+    var byKey = {}, byName = {};
+    function nameKey(n, a) { return clean(n).toLowerCase() + '|' + clean(a).toLowerCase(); }
+    (snap ? snap.stops : []).forEach(function (st) {
+      if (st.key) byKey[st.key] = st.seq;
+      byName[nameKey(st.name, st.address)] = st.seq;
+    });
+    function stopFor(r) {
+      var k = rowKey(r);
+      if (byKey[k] != null) return byKey[k];
+      var n = byName[nameKey(r.row.name, fullAddress(r.row))];
+      return n != null ? n : null;
+    }
+    function statusFor(r, seq) {
+      if (seq != null) return 'Stop ' + seq;
+      if (closedOn(r.row, dayKey)) return 'Closed on ' + dayLong + 's';
+      if (r.off) return 'Unticked';
+      if (!snap) return 'Ticked (no route planned)';
+      if (snap.saved) return 'Not on this route';
+      return 'Left off: further out';
+    }
+
+    var listed = S.results.map(function (r) {
+      var seq = stopFor(r);
+      return { r: r, seq: seq, status: statusFor(r, seq) };
     });
 
-    var ws = XLSX.utils.json_to_sheet(rows);
-    ws['!cols'] = [{ wch: 4 }, { wch: 34 }, { wch: 28 }, { wch: 16 }, { wch: 6 }, { wch: 7 },
-                   { wch: 14 }, { wch: 30 }, { wch: 13 }, { wch: 18 }, { wch: 9 },
-                   { wch: 28 }, { wch: 22 }];
-
+    /* ---- sheet 1: the two columns ---- */
+    var title = snap
+      ? 'Route' + (snap.dateText ? ' for ' + snap.dateText : '') + ' from ' + snap.startLabel +
+        ', leaving ' + snap.startTime + ', finishing ' + snap.finishTime +
+        (snap.totalMiles !== '' ? ', ' + snap.totalMiles + ' mi' : '')
+      : 'No route planned yet: tick accounts to plan one.';
+    var aoa = [
+      [title],
+      [],
+      ['Stop', "Today's route (visit order)", '', 'All accounts found (nearest first)', 'On the route?']
+    ];
+    var stops = snap ? snap.stops : [];
+    var n = Math.max(stops.length, listed.length);
+    for (var i = 0; i < n; i++) {
+      var st = stops[i], it = listed[i];
+      aoa.push([
+        st ? st.seq : '', st ? st.name : '', '',
+        it ? it.r.row.name || '' : '', it ? it.status : ''
+      ]);
+    }
+    var ws = XLSX.utils.aoa_to_sheet(aoa);
+    ws['!cols'] = [{ wch: 6 }, { wch: 44 }, { wch: 3 }, { wch: 44 }, { wch: 24 }];
     var wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Accounts');
+    XLSX.utils.book_append_sheet(wb, ws, 'Route');
 
-    /* what the list was built from, so a sheet is self-explaining later */
+    /* ---- sheet 2: each stop in full, in visit order ---- */
+    if (snap) {
+      var det = [['Stop', 'Arrive', 'Leave', 'Account', 'Address', 'Phone',
+                  'Hours ' + (snap.dayName || ''), 'Website', 'Drive (min)', 'Miles']];
+      det.push(['Start', '', snap.startTime, snap.startLabel, '', '', '', '', '', '']);
+      stops.forEach(function (st) {
+        det.push([st.seq, st.arrive, st.depart, st.name, st.address, st.phone,
+                  st.hours, st.website, st.drive, st.miles]);
+      });
+      det.push([snap.roundTrip ? 'Back to start' : 'End', snap.finishTime, '', snap.endLabel,
+                '', '', '', '', snap.lastDrive, snap.lastMiles]);
+      det.push([]);
+      det.push(['Total', '', '', '', '', '', '', '', snap.totalDrive, snap.totalMiles]);
+      var ws2 = XLSX.utils.aoa_to_sheet(det);
+      ws2['!cols'] = [{ wch: 12 }, { wch: 10 }, { wch: 10 }, { wch: 36 }, { wch: 40 }, { wch: 15 },
+                      { wch: 26 }, { wch: 30 }, { wch: 11 }, { wch: 7 }];
+      XLSX.utils.book_append_sheet(wb, ws2, 'Route details');
+    }
+
+    /* ---- sheet 3: every account found, in full ---- */
+    var all = [['#', 'Account', 'On the route?', 'Address', 'Suite', 'City', 'State', 'Zip', 'Phone',
+                'Specialty', 'Licence', 'Licensed clinician', 'Source', 'Miles', 'Website', 'Notes']];
+    listed.forEach(function (x, i) {
+      var c = x.r.row, notes = [];
+      if (x.r.isNew) notes.push('new');
+      if (x.r.flagged) notes.push(x.r.flagged);
+      (x.r.conflicts || []).forEach(function (k) { notes.push(k.field + ': "' + k.a + '" vs "' + k.b + '"'); });
+      all.push([
+        i + 1, c.name || '', x.status, c.street || '', c.suite || '', c.city || '', c.state || '',
+        c.zip || '', c.phone || '', (c.specialty || []).join(', '),
+        c.cert_tier ? TIER[c.cert_tier] : 'unverified', c.clinicians || '', x.r.sources.join(' + '),
+        x.r.dist == null ? '' : +x.r.dist.toFixed(1), c.website || '', notes.join('; ')
+      ]);
+    });
+    var ws3 = XLSX.utils.aoa_to_sheet(all);
+    ws3['!cols'] = [{ wch: 4 }, { wch: 36 }, { wch: 22 }, { wch: 30 }, { wch: 8 }, { wch: 16 }, { wch: 6 },
+                    { wch: 7 }, { wch: 15 }, { wch: 22 }, { wch: 13 }, { wch: 24 }, { wch: 26 }, { wch: 7 },
+                    { wch: 30 }, { wch: 40 }];
+    XLSX.utils.book_append_sheet(wb, ws3, 'All accounts');
+
+    /* ---- sheet 4: what the list was built from ---- */
     var about = [
       ['Searched around', S.anchor ? S.anchor.label : ''],
       ['Within', p.radius + ' miles'],
       ['Minimum licence', p.minTier ? TIER[p.minTier] + ' or above' : 'any, including unverified'],
       ['Specialty', p.specs.length ? p.specs.join(', ') : 'any'],
-      ['Day', $('findDay').options[$('findDay').selectedIndex].text],
+      ['Day of the route', $('findDay').options[$('findDay').selectedIndex].text +
+                           (snap && snap.dateText ? ' (' + snap.dateText + ')' : '')],
       ['National chains', p.hideChains ? 'excluded' : 'included'],
-      ['Accounts', String(rows.length)],
+      ['Calls in the day', $('findMaxStops').value],
+      ['Accounts found', String(listed.length)],
+      ['Stops on the route', String(stops.length)],
       ['Built', new Date().toLocaleString()]
     ];
-    var ws2 = XLSX.utils.aoa_to_sheet([['Search', 'Setting']].concat(about));
-    ws2['!cols'] = [{ wch: 22 }, { wch: 44 }];
-    XLSX.utils.book_append_sheet(wb, ws2, 'How this was built');
+    var ws4 = XLSX.utils.aoa_to_sheet([['Search', 'Setting']].concat(about));
+    ws4['!cols'] = [{ wch: 22 }, { wch: 50 }];
+    XLSX.utils.book_append_sheet(wb, ws4, 'How this was built');
 
     var where = (S.anchor && S.anchor.label ? S.anchor.label : 'accounts')
       .split(',')[0].replace(/[^A-Za-z0-9 ]/g, '').trim() || 'accounts';
     var d = new Date();
-    var stamp = d.getFullYear() + '-' +
-                String(d.getMonth() + 1).padStart(2, '0') + '-' +
+    var stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' +
                 String(d.getDate()).padStart(2, '0');
-
-    XLSX.writeFile(wb, where + ' accounts ' + stamp + '.xlsx');
-    msg('Exported ' + rows.length + ' accounts.', 'ok');
+    XLSX.writeFile(wb, where + ' route and accounts ' + stamp + '.xlsx');
+    msg('Exported the route (' + stops.length + ' stops) and all ' + listed.length + ' accounts found.', 'ok');
   }
 
   /* ---------------- wiring ---------------- */
@@ -1026,7 +1049,6 @@
     });
     $('savedFilter').addEventListener('input', function () { savedNote(''); renderSaved(); });
     $('btnFindExport').addEventListener('click', exportExcel);
-    $('btnFindExcel').addEventListener('click', exportFound);
 
     $('findEndMode').addEventListener('change', function () {
       $('findEndWrap').classList.toggle('hide', this.value !== 'custom');

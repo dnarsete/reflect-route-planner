@@ -341,9 +341,21 @@
     url.type = 'url';
     url.placeholder = 'https://…  paste the page address here';
     url.setAttribute('spellcheck', 'false');
-    /* The first row is BOTOX, so fill its address in. A labelled row with an
-       empty box looks configured and searches nothing - gather() skips it. */
     if (presetUrl) url.value = presetUrl;
+
+    /* Picking a known directory from the label suggestions fills its
+       address in. A labelled row with an empty box searches nothing, and
+       gather() skips it. */
+    nm.addEventListener('change', function () {
+      if (clean(url.value)) return;
+      var v = clean(nm.value).toLowerCase();
+      TEMPLATES.forEach(function (t) {
+        if (t.start && t.label.toLowerCase() === v) url.value = t.start;
+      });
+      saveSources();
+    });
+    nm.addEventListener('input', saveSources);
+    url.addEventListener('input', saveSources);
 
     wrap.appendChild(lab); wrap.appendChild(nm); wrap.appendChild(url);
     $('srcSlots').appendChild(wrap);
@@ -397,6 +409,7 @@
     {
       host: /(^|\.)botoxcosmetic\.com$/i,
       label: 'BOTOX Cosmetic directory',
+      start: 'https://www.botoxcosmetic.com/search',   // filled in when this label is picked
       searchPaths: ['', '/', '/search'],
       /* the site only honours 2, 5 and 10 */
       build: function (p) {
@@ -905,9 +918,44 @@
     return Promise.all(lanes).then(function () { return { sets: sets, notes: notes }; });
   }
 
+  /* ---------------- where to look: remembered ---------------- */
+
+  /* Only the links the rep has entered are searched: nothing is filled in
+     for them, and the Prollenium directory is off until ticked. What they
+     enter is remembered on this computer, so it is there next time. */
+  var LS_SOURCES = 'rp_find_sources_v1';
+
+  function saveSources() {
+    var sites = [];
+    for (var i = 1; i <= P.slots; i++) {
+      var nm = $('srcName' + i), u = $('srcUrl' + i);
+      if (!nm || !u) continue;
+      if (clean(nm.value) || clean(u.value)) sites.push({ name: clean(nm.value), url: clean(u.value) });
+    }
+    var pro = $('useProllenium');
+    try {
+      localStorage.setItem(LS_SOURCES, JSON.stringify({ sites: sites, prollenium: !!(pro && pro.checked) }));
+    } catch (e) { /* private window: fine without it */ }
+  }
+
+  function loadSources() {
+    try {
+      var v = JSON.parse(localStorage.getItem(LS_SOURCES) || 'null');
+      return v && typeof v === 'object' ? v : null;
+    } catch (e) { return null; }
+  }
+
   function boot() {
     if (!$('srcSlots')) return;
-    addSlot('BOTOX Cosmetic directory', 'https://www.botoxcosmetic.com/search');
+    var kept = loadSources();
+    var sites = (kept && Array.isArray(kept.sites)) ? kept.sites.slice(0, MAX_SOURCES) : [];
+    if (sites.length) sites.forEach(function (x) { addSlot(x && x.name, x && x.url); });
+    else addSlot();
+    var pro = $('useProllenium');
+    if (pro) {
+      pro.checked = !!(kept && kept.prollenium);
+      pro.addEventListener('change', saveSources);
+    }
     $('btnSrcAdd').addEventListener('click', function () { addSlot(); });
     $('btnBrandBrowse').addEventListener('click', function () { $('brandFile').click(); });
     if ($('btnAcctTemplate')) $('btnAcctTemplate').addEventListener('click', downloadTemplate);

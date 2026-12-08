@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#14181c">
 <title>Reflect Route Planner</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="styles.css?v=20261204b">
+<link rel="stylesheet" href="styles.css?v=20261209a">
 </head>
 <body>
 <div id="authGate" class="auth-gate hide">
@@ -230,7 +230,7 @@
         </div>
 
         <div class="check">
-          <input type="checkbox" id="useProllenium" checked>
+          <input type="checkbox" id="useProllenium">
           <label for="useProllenium">Prollenium / Revanesse provider directory
             <span class="note">searched on your anchor and radius</span></label>
         </div>
@@ -238,9 +238,10 @@
         <details class="adv" id="siteWrap" style="margin-top:12px" open>
           <summary>Also search these websites <span class="note" id="srcCount"></span></summary>
           <p class="hint" style="margin-top:8px">
-            The BOTOX directory is set up already &mdash; it searches on the city and
-            radius above. Add practice websites or provider pages here and the app
-            reads those too.
+            Only the sites you enter here are searched, along with your saved accounts if ticked.
+            Add a practice website, a provider page or a directory. For the BOTOX Cosmetic
+            directory, pick it from the label suggestions and its address fills in; it then
+            searches the area and radius above. Your sites are remembered on this computer.
           </p>
           <datalist id="srcSuggest">
             <option value="BOTOX Cosmetic directory"></option>
@@ -283,7 +284,6 @@
           <div class="row wrap">
             <button class="icon-btn sm ghost" id="btnFindAll">Select all / none</button>
             <button class="icon-btn sm" id="btnFindExport">Export to Excel</button>
-            <button class="icon-btn sm" id="btnFindExcel">Download Excel</button>
             <button class="icon-btn sm primary" id="btnFindView" disabled title="Find accounts first: the route is built from the ticked ones">View route</button>
           </div>
         </div>
@@ -374,9 +374,11 @@
           leave, how many calls fit in the day, and where the day ends.
         </p>
         <p class="note" style="margin-top:10px">
-          <strong>2. Find accounts.</strong> Pick where to look &mdash; your saved accounts, the
-          Prollenium directory, websites, or an account file (Excel, CSV or JSON) &mdash; and press
-          <strong>Find accounts</strong>. Change the radius, licence, specialty, chains or day
+          <strong>2. Find accounts.</strong> Pick where to look: your saved accounts, an account
+          file (Excel, CSV or JSON), the links you enter, or the Prollenium directory if you tick it.
+          Only what you choose is searched. Then press <strong>Find accounts</strong>.
+          <strong>Export to Excel</strong> gives the route in visit order in one column and every
+          account found in the next. Change the radius, licence, specialty, chains or day
           afterwards and the list updates on its own; a wider radius or a new place searches again
           by itself.
         </p>
@@ -434,10 +436,10 @@
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.0/dist/umd/supabase.js"></script>
-<script src="config.js?v=20261204b"></script>
-<script src="auth.js?v=20261204b"></script>
-<script src="app.js?v=20261204b"></script>
-<script src="search.js?v=20261204b"></script>
-<script src="paste.js?v=20261204b"></script>
+<script src="config.js?v=20261209a"></script>
+<script src="auth.js?v=20261209a"></script>
+<script src="app.js?v=20261209a"></script>
+<script src="search.js?v=20261209a"></script>
+<script src="paste.js?v=20261209a"></script>
 </body>
 </html>

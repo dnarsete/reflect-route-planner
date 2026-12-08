@@ -26,6 +26,29 @@ there is no build step.
 | `styles.css` | Theme, matched to the Reflect CRM (navy / burnt sienna) |
 | `serve.py` | Local test server on port 5176 |
 
+## Where Find looks
+
+Find searches only what the rep chooses: **My saved accounts** (uploaded files
+and accounts saved earlier), plus any links entered under **Also search these
+websites**. Nothing is filled in for them, and the **Prollenium / Revanesse
+provider directory** is off until ticked. For the BOTOX Cosmetic directory,
+pick it from the label suggestions on a site row and its address fills in; it
+then searches the area and radius set on Find. The links entered and the
+Prollenium tick are remembered on that computer.
+
+## Export to Excel (Find)
+
+One workbook for the day:
+
+- **Route**: the route in one column, in the order it is driven, and every
+  account found in a second column beside it, nearest first, with why each is
+  or is not on the route (Stop N, closed that day, left off further out, or
+  unticked).
+- **Route details**: each stop in visit order with arrival, address, phone,
+  hours, website, drive and miles, plus the start, end and totals.
+- **All accounts**: the full row for every account found.
+- **How this was built**: the search settings.
+
 ## Account files
 
 On Find, **Choose a file** takes Excel (.xlsx, .xls), CSV or a JSON brand list.
