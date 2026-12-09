@@ -36,6 +36,23 @@ pick it from the label suggestions on a site row and its address fills in; it
 then searches the area and radius set on Find. The links entered and the
 Prollenium tick are remembered on that computer.
 
+### Big provider lists
+
+Some sites (national store locators) hand over their whole list, thousands
+of providers with no map position. Before looking any address up, Find keeps
+only providers in the states the search circle reaches, then (if more than
+25 are left) only those whose ZIP code is within the radius plus 10 miles,
+and only then looks up the full addresses that remain. A provider that still
+cannot be placed on the map is left out rather than listed as near; the Find
+message says how many were out of reach and how many could not be located.
+Lookups are remembered on that computer, so a repeat search is quick. A
+**Stop** button shows while a search runs; anything not located by then is
+left out.
+
+A link to the Revanesse or Prollenium site is searched with the Prollenium
+directory's own search by area and radius, the same as ticking its box,
+because that page holds no providers until a search is made.
+
 ## Export to Excel (Find)
 
 One workbook for the day:

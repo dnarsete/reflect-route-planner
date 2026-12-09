@@ -301,6 +301,174 @@
       .catch(function () { return null; });
   }
 
+  /* ---- remembered lookups (this computer), so a second search is quick ---- */
+  function memo(key) {
+    var box = {};
+    try { box = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch (e) { box = {}; }
+    return {
+      has: function (k) { return Object.prototype.hasOwnProperty.call(box, k); },
+      get: function (k) { return box[k]; },
+      set: function (k, v) {
+        box[k] = v;
+        try { localStorage.setItem(key, JSON.stringify(box)); } catch (e) { /* full or private: fine */ }
+      }
+    };
+  }
+  var addrMemo = memo('rp_geo_addr_v1');   // full address -> {lat,lng,quality}
+  var zipMemo = memo('rp_geo_zip_v1');     // ZIP -> {lat,lng} or null
+  var revMemo = memo('rp_geo_state_v1');   // rounded point -> state code or ''
+
+  var STATE_NAMES = {
+    AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado',
+    CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia',
+    HI: 'Hawaii', ID: 'Idaho', IL: 'Illinois', IN: 'Indiana', IA: 'Iowa', KS: 'Kansas',
+    KY: 'Kentucky', LA: 'Louisiana', ME: 'Maine', MD: 'Maryland', MA: 'Massachusetts',
+    MI: 'Michigan', MN: 'Minnesota', MS: 'Mississippi', MO: 'Missouri', MT: 'Montana',
+    NE: 'Nebraska', NV: 'Nevada', NH: 'New Hampshire', NJ: 'New Jersey', NM: 'New Mexico',
+    NY: 'New York', NC: 'North Carolina', ND: 'North Dakota', OH: 'Ohio', OK: 'Oklahoma',
+    OR: 'Oregon', PA: 'Pennsylvania', PR: 'Puerto Rico', RI: 'Rhode Island', SC: 'South Carolina',
+    SD: 'South Dakota', TN: 'Tennessee', TX: 'Texas', UT: 'Utah', VT: 'Vermont', VA: 'Virginia',
+    WA: 'Washington', WV: 'West Virginia', WI: 'Wisconsin', WY: 'Wyoming'
+  };
+  var STATE_BY_NAME = {};
+  Object.keys(STATE_NAMES).forEach(function (k) { STATE_BY_NAME[STATE_NAMES[k].toLowerCase()] = k; });
+  function stateCode(v) {
+    var t = clean(v);
+    if (!t) return '';
+    if (STATE_NAMES[t.toUpperCase()]) return t.toUpperCase();
+    return STATE_BY_NAME[t.toLowerCase()] || '';
+  }
+
+  function pause(ms) { return new Promise(function (go) { setTimeout(go, ms); }); }
+
+  /* Which state a point is in (OpenStreetMap, one call a second). */
+  function stateAt(lat, lng) {
+    var k = lat.toFixed(2) + ',' + lng.toFixed(2);
+    if (revMemo.has(k)) return Promise.resolve({ code: revMemo.get(k), asked: false });
+    var url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=5&lat=' + lat + '&lon=' + lng;
+    return fetch(url, { headers: { 'Accept': 'application/json' } })
+      .then(function (x) { return x.json(); })
+      .then(function (j) {
+        var ad = (j && j.address) || {};
+        var iso = String(ad['ISO3166-2-lvl4'] || '');
+        var code = /^US-[A-Z]{2}$/.test(iso) ? iso.slice(3) : stateCode(ad.state);
+        if (ad.country_code && ad.country_code !== 'us') code = '';
+        revMemo.set(k, code);
+        return { code: code, asked: true };
+      })
+      .catch(function () { return { code: '', asked: true }; });
+  }
+
+  /* The states the search circle reaches: the centre and eight points on
+     its edge. Five miles round Denver is Colorado alone; the same circle
+     in Kansas City takes in Kansas and Missouri both. */
+  function statesInCircle(a, radius) {
+    var pts = [[a.lat, a.lng]];
+    for (var b = 0; b < 360; b += 45) {
+      var rad = b * Math.PI / 180;
+      pts.push([a.lat + (radius / 69) * Math.cos(rad),
+                a.lng + (radius / (69 * Math.max(0.2, Math.cos(a.lat * Math.PI / 180)))) * Math.sin(rad)]);
+    }
+    var found = {}, i = 0;
+    function next() {
+      if (i >= pts.length || S.stop) return Promise.resolve(Object.keys(found));
+      var p = pts[i++];
+      return stateAt(p[0], p[1]).then(function (res) {
+        if (res.code) found[res.code] = true;
+        return res.asked ? pause(1100).then(next) : next();
+      });
+    }
+    return next();
+  }
+
+  /* The middle of a ZIP code (OpenStreetMap, one call a second). */
+  function zipPoint(zip) {
+    if (zipMemo.has(zip)) return Promise.resolve({ pt: zipMemo.get(zip), asked: false });
+    var url = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&postalcode=' + zip;
+    return fetch(url, { headers: { 'Accept': 'application/json' } })
+      .then(function (x) { return x.json(); })
+      .then(function (j) {
+        var pt = (j && j.length) ? { lat: parseFloat(j[0].lat), lng: parseFloat(j[0].lon) } : null;
+        zipMemo.set(zip, pt);
+        return { pt: pt, asked: true };
+      })
+      .catch(function () { return { pt: null, asked: true }; });
+  }
+
+  /* A site that hands over its whole list (a national locator) can send
+     thousands of providers with no map position. Looking every one up
+     takes the best part of an hour and almost all are then dropped as too
+     far. So narrow first, cheapest step first:
+       1. state: keep the states the search circle reaches (instant once
+          those are known);
+       2. ZIP: look up each ZIP once and drop providers whose ZIP is well
+          outside the radius (ten miles of slack, as a ZIP can be large);
+       3. only then look up the full addresses that are left.
+     A short list skips straight to step 3. */
+  var NARROW_FROM = 25;
+
+  function narrowBeforeLocating(rows, a, radius) {
+    if (rows.length <= NARROW_FROM) return Promise.resolve({ rows: rows, dropped: 0 });
+    var total = rows.length;
+    msg('Checking which of ' + total + ' providers are in reach…');
+    return statesInCircle(a, radius).then(function (states) {
+      var keep = rows;
+      if (states.length) {
+        keep = rows.filter(function (r) {
+          var st = stateCode(r.state) || stateFromZip(r.zip);
+          return !st || states.indexOf(st) >= 0;      // no state given: the ZIP step decides
+        });
+      }
+      if (keep.length <= NARROW_FROM || S.stop) return keep;
+
+      var zips = [];
+      keep.forEach(function (r) { var z = zip5(r.zip); if (z && zips.indexOf(z) < 0) zips.push(z); });
+      var near = {}, i = 0;
+      function next() {
+        if (i >= zips.length || S.stop) return Promise.resolve();
+        var z = zips[i++];
+        msg('Checking ZIP codes near ' + (S.anchor.label || 'the search') + ': ' + i + ' of ' + zips.length + '…');
+        return zipPoint(z).then(function (res) {
+          near[z] = !res.pt || miles(a, res.pt) <= radius + 10;   // unknown ZIP: let the address decide
+          return res.asked ? pause(1100).then(next) : next();
+        });
+      }
+      return next().then(function () {
+        return keep.filter(function (r) {
+          var z = zip5(r.zip);
+          return !z || near[z] !== false;
+        });
+      });
+    }).then(function (kept) {
+      return { rows: kept, dropped: total - kept.length };
+    });
+  }
+
+  function zip5(z) { var m = String(z || '').match(/\b(\d{5})\b/); return m ? m[1] : ''; }
+
+  /* A ZIP's state from its first three digits, for a row that gives a ZIP
+     but no state. USPS ranges; anything not covered returns ''. */
+  var ZIP3 = [
+    [5, 5, 'NY'], [6, 9, 'PR'], [10, 27, 'MA'], [28, 29, 'RI'], [30, 38, 'NH'], [39, 49, 'ME'],
+    [50, 59, 'VT'], [60, 69, 'CT'], [70, 89, 'NJ'], [100, 149, 'NY'], [150, 196, 'PA'],
+    [197, 199, 'DE'], [200, 205, 'DC'], [206, 219, 'MD'], [220, 246, 'VA'], [247, 268, 'WV'],
+    [270, 289, 'NC'], [290, 299, 'SC'], [300, 319, 'GA'], [320, 349, 'FL'], [350, 369, 'AL'],
+    [370, 385, 'TN'], [386, 397, 'MS'], [398, 399, 'GA'], [400, 427, 'KY'], [430, 459, 'OH'],
+    [460, 479, 'IN'], [480, 499, 'MI'], [500, 528, 'IA'], [530, 549, 'WI'], [550, 567, 'MN'],
+    [570, 577, 'SD'], [580, 588, 'ND'], [590, 599, 'MT'], [600, 629, 'IL'], [630, 658, 'MO'],
+    [660, 679, 'KS'], [680, 693, 'NE'], [700, 715, 'LA'], [716, 729, 'AR'], [730, 749, 'OK'],
+    [750, 799, 'TX'], [800, 816, 'CO'], [820, 831, 'WY'], [832, 838, 'ID'], [840, 847, 'UT'],
+    [850, 865, 'AZ'], [870, 884, 'NM'], [885, 885, 'TX'], [889, 898, 'NV'], [900, 961, 'CA'],
+    [967, 968, 'HI'], [970, 979, 'OR'], [980, 994, 'WA'], [995, 999, 'AK']
+  ];
+  function stateFromZip(z) {
+    var d = zip5(z);
+    if (!d) return '';
+    var n = parseInt(d.slice(0, 3), 10);
+    for (var i = 0; i < ZIP3.length; i++) if (n >= ZIP3[i][0] && n <= ZIP3[i][1]) return ZIP3[i][2];
+    return '';
+  }
+
   function geocodeRow(r) {
     /* A street with no town or ZIP is not enough to place a pin. Asking
        anyway returns the nearest road of that name, which is how a stop
@@ -311,20 +479,26 @@
        finds nothing, the same line without it resolves exactly. */
     var q = [r.street, r.city, r.state, r.zip].filter(Boolean).join(', ');
 
-    return geocodeCensus(q).then(function (hit) {
+    var known = addrMemo.has(q.toLowerCase());
+    return (known ? Promise.resolve(addrMemo.get(q.toLowerCase())) : geocodeCensus(q).then(function (hit) {
       return hit || geocodeOSM(q);
     }).then(function (hit) {
+      if (hit) addrMemo.set(q.toLowerCase(), hit);   // a miss may be a passing failure: ask again next time
+      return hit;
+    })).then(function (hit) {
       if (!hit) return false;
       r.lat = hit.lat; r.lng = hit.lng; r.geocode_quality = hit.quality;
       return true;
     });
   }
 
-  /* Census needs no throttle; OpenStreetMap asks for one call a second. */
+  /* Census needs no throttle; OpenStreetMap asks for one call a second.
+     Stops early when the rep presses Stop: what is not located by then is
+     left out, the same as an address that cannot be found. */
   function geocodeAll(rows, onProgress) {
     var i = 0;
     function next() {
-      if (i >= rows.length) return Promise.resolve();
+      if (i >= rows.length || S.stop) return Promise.resolve();
       var r = rows[i++];
       if (onProgress) onProgress(i, rows.length);
       return geocodeRow(r).then(function () {
@@ -371,6 +545,17 @@
 
   /* ---------------- the one button ---------------- */
 
+  function hostOf(u) {
+    try { return new URL(/^https?:/i.test(u) ? u : 'https://' + u).hostname; } catch (e) { return ''; }
+  }
+
+  /* Stop: shown while a search is running. Whatever has been located by
+     then is listed; the rest is left out. */
+  function stopBtn(on) {
+    var b = $('btnFindStop');
+    if (b) b.classList.toggle('hide', !on);
+  }
+
   function runSearch() {
     var btn = $('btnFindSearch');
     if (S.searching) { S.searchAgain = true; return; }   // finish this one, then search again
@@ -382,6 +567,16 @@
     var wantSaved = $('useSaved').checked;
 
     var wantPro = $('useProllenium') && $('useProllenium').checked;
+
+    /* The Revanesse/Prollenium page is a search box: read as a web page it
+       holds no providers. A link to it is taken as "search Prollenium", the
+       directory's own search by area and radius. */
+    var proByLink = false;
+    jobs = jobs.filter(function (j) {
+      if (/(^|\.)(revanesse|prollenium)\.com/i.test(hostOf(j.url))) { proByLink = true; return false; }
+      return true;
+    });
+    if (proByLink) wantPro = true;
     if (!wantSaved && !jobs.length && !wantPro) {
       msg('Pick somewhere to look — your saved accounts, Prollenium, or a website.', 'err'); return;
     }
@@ -398,6 +593,8 @@
 
     btn.disabled = true;
     S.searching = true;
+    S.stop = false;
+    stopBtn(true);
     msg('Looking up that location…');
 
     ensureAnchor().then(function (a) {
@@ -405,7 +602,6 @@
         msg('Matched a wide area — ' + a.label + '. A town or street address gives a tighter cluster.', 'warn');
       }
       var radius = parseFloat($('findRadius').value) || 5;
-      var wantPro = $('useProllenium') && $('useProllenium').checked;
 
       var siteWork = jobs.length
         ? (msg('Reading ' + jobs.length + ' site' + (jobs.length === 1 ? '' : 's') + '…'),
@@ -459,19 +655,39 @@
       if (!stage) return;
       var p = stage.p, out = stage.out, notes = stage.notes || [];
 
-      return (stage.geo.length
-        ? (msg('Locating ' + stage.geo.length + ' new address' + (stage.geo.length === 1 ? '' : 'es') + '…'),
-           geocodeAll(stage.geo, function (d, n) { msg('Locating ' + d + ' of ' + n + '…'); }))
-        : Promise.resolve()
-      ).then(function () {
+      if (proByLink) notes.push('the Revanesse link was searched with the Prollenium directory');
+      var radius = parseFloat($('findRadius').value) || 5;
+      var outOfReach = 0;
+
+      return narrowBeforeLocating(stage.geo, S.anchor, radius).then(function (nar) {
+        outOfReach = nar.dropped;
+        var todo = nar.rows;
+        nar.rows.forEach(function (r) { r._near = true; });
+        return todo.length
+          ? (msg('Locating ' + todo.length + ' address' + (todo.length === 1 ? '' : 'es') + ' near ' +
+                 (S.anchor.label || 'the search') + '…'),
+             geocodeAll(todo, function (d, n) { msg('Locating ' + d + ' of ' + n + ' near ' + (S.anchor.label || 'the search') + '…'); }))
+          : null;
+      }).then(function () {
+        /* A website row with no map position cannot be measured, so it
+           cannot be said to be near. It is left out (and counted), never
+           listed as if it were in reach or sent to the route. */
+        var unplaced = 0;
         (stage.merged || []).forEach(function (m) {
           if (m.match) return;                        /* already saved - the saved copy is listed */
-          var d = (typeof m.row.lat === 'number') ? miles(S.anchor, m.row) : null;
+          if (typeof m.row.lat !== 'number' || typeof m.row.lng !== 'number') {
+            if (m.row._near || !stage.geo.length || stage.geo.indexOf(m.row) < 0) unplaced++;
+            return;
+          }
           out.push({
-            row: m.row, isNew: true, dist: d,
+            row: m.row, isNew: true, dist: miles(S.anchor, m.row),
             sources: m.sources, conflicts: m.conflicts || [], flagged: m.flagged || ''
           });
         });
+        if (outOfReach) notes.push(outOfReach + ' website provider' + (outOfReach === 1 ? ' was' : 's were') +
+                                   ' in other states or ZIP codes out of reach');
+        if (unplaced) notes.push(unplaced + ' could not be located and ' + (unplaced === 1 ? 'was' : 'were') + ' left out');
+        if (S.stop) notes.push('stopped early: anything not located by then was left out');
 
       out.sort(function (a, b) {
         if (a.dist == null) return 1;
@@ -498,6 +714,7 @@
     }).then(function () {
       btn.disabled = false;
       S.searching = false;
+      stopBtn(false);
       if (S.searchAgain) { S.searchAgain = false; runSearch(); }   // a change came in meanwhile
     });
   }
@@ -1073,6 +1290,11 @@
       $(id).addEventListener('change', filtersChanged);
     });
     $('findDay').addEventListener('change', showDayDate);
+    if ($('btnFindStop')) $('btnFindStop').addEventListener('click', function () {
+      if (!S.searching) return;
+      S.stop = true;
+      msg('Stopping…');
+    });
     showDayDate();
     $('findSpecs').addEventListener('change', filtersChanged);
 
