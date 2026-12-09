@@ -844,7 +844,7 @@
             city: r.city || null, state: r.state || null, zip: r.zip || null,
             phone: r.phone || null, website: r.website || null,
             source: r.source, specialty: r.specialty,
-            hours: r.hours || null,
+            hours: r.hours || {},          // the column is NOT NULL: no hours is an empty object
             lat: r.lat, lng: r.lng,
             geocode_quality: r.geocode_quality || 'from_list'
           };

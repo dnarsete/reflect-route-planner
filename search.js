@@ -1048,7 +1048,7 @@
             city: r.row.city || null, state: r.row.state || null, zip: r.row.zip || null,
             phone: r.row.phone || null,
             website: r.row.website || null,
-            hours: (r.row.hours && Object.keys(r.row.hours).length) ? r.row.hours : null,
+            hours: (r.row.hours && Object.keys(r.row.hours).length) ? r.row.hours : {},   // NOT NULL column: none is {}
             specialty: r.row.specialty || [],
             lat: (typeof r.row.lat === 'number') ? r.row.lat : null,
             lng: (typeof r.row.lng === 'number') ? r.row.lng : null,
