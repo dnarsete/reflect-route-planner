@@ -38,8 +38,16 @@
     return R * 2 * Math.asin(Math.sqrt(h));
   }
 
+  /* "Ste" goes in front of a bare suite number ("905" -> "Ste 905"), not
+     in front of one that already says what it is ("Ste 100", "Unit A1",
+     "#400"), or uploads read "Ste Ste 100". */
+  function suiteText(v) {
+    var t = clean(v);
+    if (!t) return '';
+    return /^(ste|suite|unit|apt|bldg|building|fl|floor|rm|room|studio|#)\b|^#/i.test(t) ? t : 'Ste ' + t;
+  }
   function fullAddress(c) {
-    return [[c.street, c.suite && ('Ste ' + c.suite)].filter(Boolean).join(' '),
+    return [[c.street, suiteText(c.suite)].filter(Boolean).join(' '),
             c.city, c.state, c.zip].filter(Boolean).join(', ');
   }
 
