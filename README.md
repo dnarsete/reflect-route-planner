@@ -116,6 +116,12 @@ way counts as 3 minutes of extra driving, so the planner steps back only when
 that clearly saves driving, and never crosses town just to keep every stop
 further out than the last.
 
+For a day of up to 8 stops the planner tries every possible order (8 stops is
+40,320 orders) and keeps the best, so a small day is always the best the app
+can work out from its drive-time estimates. For a bigger day it improves the
+order by small moves, starting from several different orders (a fixed set, so
+the same stops always give the same day) and keeping the best result.
+
 ## Past routes
 
 Routes are not saved while you are only looking: changing the day, ticks or

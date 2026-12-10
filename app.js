@@ -650,40 +650,124 @@
       }
     }
 
-    /* Two local moves, run together until neither one helps. 2-opt reverses a
-       slice, which untangles a crossing; Or-opt lifts a short run and drops it
-       elsewhere, which is the only way to move one stop that simply sits in the
-       wrong place - the EMERGE Radiant case 2-opt could never fix. */
-    if (order.length > 2) {
-      var best = routeCost(order, D, stops), improved = true, guard = 0;
-      while (improved && guard++ < 40) {
-        improved = false;
+    if (order.length < 2) return order;
 
-        for (var a = 0; a < order.length - 1; a++) {
-          for (var b = a + 1; b < order.length; b++) {
-            var cand2 = order.slice(0, a)
-              .concat(order.slice(a, b + 1).reverse())
-              .concat(order.slice(b + 1));
-            var c2 = routeCost(cand2, D, stops);
-            if (c2 < best - 0.25) { order = cand2; best = c2; improved = true; }
-          }
+    /* A small day is settled exactly: every order is tried and the cheapest
+       kept, so the result is the best the app can work out, never just a
+       good one. 8 stops is 40,320 orders, which takes a moment. */
+    if (order.length <= EXACT_MAX) return exactBest(order, D, stops);
+
+    /* A bigger day has too many orders to try them all, so the local search
+       runs from several different starting orders and the cheapest result
+       wins. One start alone can stop at an order no single small move can
+       improve while a better one needs several moves at once - with opening
+       hours in play, each of those moves on its own can look worse. The
+       extra starts are shuffled with a fixed seed, so the same stops always
+       give the same day. */
+    var starts = [order.slice()];
+    starts.push(order.slice().reverse());
+    starts.push(nearestNeighbour(order, D));
+    var rnd = seededRandom(order.length * 7919 + 17);
+    for (var r = 0; r < RESTARTS; r++) starts.push(shuffled(order, rnd));
+
+    var bestOrder = null, bestCost = Infinity;
+    starts.forEach(function (st) {
+      var res = localSearch(st, D, stops);
+      if (res.cost < bestCost - 1e-9) { bestCost = res.cost; bestOrder = res.order; }
+    });
+    return bestOrder;
+  }
+
+  var EXACT_MAX = 8;     // stops; 8! = 40,320 orders
+  var RESTARTS = 12;     // extra shuffled starts for a bigger day
+
+  /* Every order of the stops, cheapest kept (ties: the first found). */
+  function exactBest(stopsIdx, D, stops) {
+    var n = stopsIdx.length, used = new Array(n), cur = [], best = null, bestCost = Infinity;
+    function go() {
+      if (cur.length === n) {
+        var c = routeCost(cur, D, stops);
+        if (c < bestCost - 1e-9) { bestCost = c; best = cur.slice(); }
+        return;
+      }
+      for (var i = 0; i < n; i++) {
+        if (used[i]) continue;
+        used[i] = true; cur.push(stopsIdx[i]);
+        go();
+        cur.pop(); used[i] = false;
+      }
+    }
+    go();
+    return best;
+  }
+
+  /* Two local moves, run together until neither one helps. 2-opt reverses a
+     slice, which untangles a crossing; Or-opt lifts a short run and drops it
+     elsewhere, which is the only way to move one stop that simply sits in the
+     wrong place - the EMERGE Radiant case 2-opt could never fix. */
+  function localSearch(start, D, stops) {
+    var order = start.slice();
+    var best = routeCost(order, D, stops), improved = true, guard = 0;
+    while (improved && guard++ < 40) {
+      improved = false;
+
+      for (var a = 0; a < order.length - 1; a++) {
+        for (var b = a + 1; b < order.length; b++) {
+          var cand2 = order.slice(0, a)
+            .concat(order.slice(a, b + 1).reverse())
+            .concat(order.slice(b + 1));
+          var c2 = routeCost(cand2, D, stops);
+          if (c2 < best - 0.25) { order = cand2; best = c2; improved = true; }
         }
+      }
 
-        for (var len = 1; len <= 3; len++) {
-          for (var f = 0; f + len <= order.length; f++) {
-            var seg = order.slice(f, f + len);
-            var rest = order.slice(0, f).concat(order.slice(f + len));
-            for (var p2 = 0; p2 <= rest.length; p2++) {
-              if (p2 === f) continue;                     // same place it came from
-              var cand3 = rest.slice(0, p2).concat(seg, rest.slice(p2));
-              var c3 = routeCost(cand3, D, stops);
-              if (c3 < best - 0.25) { order = cand3; best = c3; improved = true; }
-            }
+      for (var len = 1; len <= 3; len++) {
+        for (var f = 0; f + len <= order.length; f++) {
+          var seg = order.slice(f, f + len);
+          var rest = order.slice(0, f).concat(order.slice(f + len));
+          for (var p2 = 0; p2 <= rest.length; p2++) {
+            if (p2 === f) continue;                     // same place it came from
+            var cand3 = rest.slice(0, p2).concat(seg, rest.slice(p2));
+            var c3 = routeCost(cand3, D, stops);
+            if (c3 < best - 0.25) { order = cand3; best = c3; improved = true; }
           }
         }
       }
     }
-    return order;
+    return { order: order, cost: best };
+  }
+
+  function nearestNeighbour(idx, D) {
+    var left = idx.slice(), cur = 0, out = [];
+    while (left.length) {
+      var bi = 0, bd = Infinity;
+      for (var u = 0; u < left.length; u++) {
+        if (D[cur][left[u]] < bd) { bd = D[cur][left[u]]; bi = u; }
+      }
+      cur = left[bi]; out.push(cur); left.splice(bi, 1);
+    }
+    return out;
+  }
+
+  /* A small fixed-seed generator (mulberry32), so shuffles repeat exactly. */
+  function seededRandom(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function shuffled(arr, rnd) {
+    var a = arr.slice();
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(rnd() * (i + 1)), t = a[i];
+      a[i] = a[j]; a[j] = t;
+    }
+    return a;
   }
 
   /* ============================ scheduler ============================ */
