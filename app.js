@@ -1465,7 +1465,8 @@
       start_time: minToSql(r.startMin != null ? r.startMin : 8 * 60),
       dwell_min: Math.round(s.visitMin) || 20,
       total_drive_min: Math.round(r.totalDriveMin * 10) / 10,
-      total_miles: r.totalDistM ? Math.round(miles(r.totalDistM) * 10) / 10 : null,
+      /* two decimals: one decimal rounded twice can disagree with the screen (31.46 -> 31.5 -> 32 vs 31) */
+      total_miles: r.totalDistM ? Math.round(miles(r.totalDistM) * 100) / 100 : null,
       finish_time: minToSql(r.finishMin)
     };
 
