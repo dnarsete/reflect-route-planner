@@ -199,7 +199,10 @@
 
   function sameRow(a, b) {
     var ka = keys(a), kb = keys(b);
-    if (ka.phone && ka.phone === kb.phone) return 'phone';
+    /* A chain can list one central number for every location (Xtresse has
+       Eleven11 Littleton and Eleven11 Blake Street, Denver, on one phone),
+       so a shared phone in two different ZIP codes is two businesses. */
+    if (ka.phone && ka.phone === kb.phone && !(a.zip && b.zip && a.zip !== b.zip)) return 'phone';
     if (ka.addr !== '||' && ka.addr === kb.addr) return 'address';
     if (normName(a.name) && ka.name === kb.name) return 'name';
     /* "425 South Cherry street Ste 160" and "425 S Cherry St Suite 160":

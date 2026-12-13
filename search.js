@@ -551,6 +551,132 @@
       });
   }
 
+  /* Xtresse's provider map loads its whole list from one address, with a
+     map position for every provider, and allows this page to read it. So
+     an Xtresse link is not read as a web page (2,000+ rows with no
+     positions, each needing an address lookup). The list is fetched
+     directly and the search point filters it at once.
+
+     The positions are Xtresse's own pins, and some sit miles from the
+     address they list (checked against the Census geocoder: most within
+     half a mile, a few 4 to 15 miles off). So the pins only pick the
+     candidates, with XT_SLACK miles to spare, and each candidate's
+     address is then looked up so the distance and the route use the
+     address the rep drives to. A pin is used only when the address
+     cannot be found. */
+  var XT_URL = 'https://app.xtresse.com/api/locations';
+  var XT_SLACK = 20;
+  var XT_SOURCE = 'Xtresse directory';
+
+  /* "3195 Blake Street, Suite 102, Denver, Colorado, United States, 80205" */
+  function xtAddress(text) {
+    var p = String(text || '').split(',').map(clean).filter(Boolean);
+    var out = { street: '', suite: '', city: '', state: '', zip: '' };
+    if (p.length && /^\d{5}(-\d{4})?$/.test(p[p.length - 1])) out.zip = p.pop().slice(0, 5);
+    if (p.length && /^(united states|usa|us)$/i.test(p[p.length - 1])) p.pop();
+    if (p.length >= 3) {
+      out.state = stateCode(p.pop()) || '';
+      out.city = p.pop();
+      out.street = p.shift();
+      out.suite = p.join(', ');
+    } else if (p.length) {
+      out.street = p.join(', ');          /* too short to split: kept, the pin places it */
+    }
+    return out;
+  }
+
+  function xtPhone(v) {
+    var d = String(v || '').replace(/\D/g, '');
+    if (d.length === 11 && d.charAt(0) === '1') d = d.slice(1);
+    return d.length === 10 ? d : '';
+  }
+
+  function fetchXtresse(anchorPt, radius) {
+    return fetch(XT_URL, { headers: { 'Accept': 'application/json' } })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (j) {
+        var list = j && j.data;
+        if (!Array.isArray(list) || !list.length) return { error: 'Xtresse: the provider list came back empty' };
+        var rows = [];
+        list.forEach(function (x) {
+          var g = (x && x.geo_coordinates) || {};
+          var pin = { lat: parseFloat(g.latitude), lng: parseFloat(g.longitude) };
+          if (!isFinite(pin.lat) || !isFinite(pin.lng)) return;
+          if (miles(anchorPt, pin) > radius + XT_SLACK) return;
+          var ad = xtAddress(x.address);
+          var name = clean(x.location_name);
+          if (!name) return;
+          rows.push({
+            name: name, street: ad.street, suite: ad.suite, city: ad.city, state: ad.state, zip: ad.zip,
+            phone: xtPhone(x.phone_number), website: clean(x.location_website),
+            hours: {}, lat: null, lng: null, _pin: pin
+          });
+        });
+        return { source: XT_SOURCE, rows: rows, total: list.length };
+      })
+      .catch(function (e) {
+        return { error: 'Xtresse: ' + ((e && e.message) || 'could not be reached') };
+      });
+  }
+
+  /* Look up a short list of addresses quickly: Census asks for no
+     throttle, so several at once; OpenStreetMap (one a second) only for
+     the few Census misses. Whatever is still not found takes its pin. */
+  var XT_LANES = 6, XT_OSM_MAX = 15;
+
+  function addrQuery(r) {
+    if (!r.street || (!r.city && !r.zip)) return '';
+    return [r.street, r.city, r.state, r.zip].filter(Boolean).join(', ');
+  }
+
+  function locateXtresse(rows, onProgress) {
+    var queue = rows.slice(), done = 0, misses = [], pins = 0;
+    function put(r, hit) { r.lat = hit.lat; r.lng = hit.lng; r.geocode_quality = hit.quality; }
+
+    function worker() {
+      if (S.stop) return Promise.resolve();
+      var r = queue.shift();
+      if (!r) return Promise.resolve();
+      var q = addrQuery(r), k = q.toLowerCase();
+      var look = !q ? Promise.resolve(null)
+        : addrMemo.has(k) ? Promise.resolve(addrMemo.get(k))
+        : geocodeCensus(q).then(function (hit) { if (hit) addrMemo.set(k, hit); return hit; });
+      return look.then(function (hit) {
+        done++;
+        if (onProgress) onProgress(done, rows.length);
+        if (hit) put(r, hit);
+        else if (q) misses.push(r);
+        return worker();
+      });
+    }
+
+    var lanes = [];
+    for (var L = 0; L < Math.min(XT_LANES, rows.length); L++) lanes.push(worker());
+
+    return Promise.all(lanes).then(function () {
+      var tryOsm = misses.slice(0, XT_OSM_MAX), i = 0;
+      function next() {
+        if (i >= tryOsm.length || S.stop) return Promise.resolve();
+        var r = tryOsm[i++], q = addrQuery(r);
+        return geocodeOSM(q).then(function (hit) {
+          if (hit) { addrMemo.set(q.toLowerCase(), hit); put(r, hit); }
+          return pause(1100).then(next);
+        });
+      }
+      return next();
+    }).then(function () {
+      if (S.stop) return { pins: 0 };
+      rows.forEach(function (r) {
+        if (typeof r.lat !== 'number' && r._pin) { put(r, { lat: r._pin.lat, lng: r._pin.lng, quality: 'xtresse_pin' }); pins++; }
+        delete r._pin;
+      });
+      return { pins: pins };
+    });
+  }
+
   /* ---------------- the one button ---------------- */
 
   function hostOf(u) {
@@ -585,7 +711,15 @@
       return true;
     });
     if (proByLink) wantPro = true;
-    if (!wantSaved && !jobs.length && !wantPro) {
+
+    /* An Xtresse link: its provider list is fetched directly and filtered
+       by the search point (see fetchXtresse), not read as a web page. */
+    var xtJobs = [];
+    jobs = jobs.filter(function (j) {
+      if (/(^|\.)xtresse\.com$/i.test(hostOf(j.url))) { xtJobs.push(j); return false; }
+      return true;
+    });
+    if (!wantSaved && !jobs.length && !wantPro && !xtJobs.length) {
       msg('Pick somewhere to look — your saved accounts, Prollenium, or a website.', 'err'); return;
     }
     /* Nothing typed and no GPS fix: point at the box, not just a line of
@@ -618,9 +752,35 @@
 
       var proWork = wantPro ? fetchProllenium(a, radius) : Promise.resolve(null);
 
-      return Promise.all([siteWork, proWork]).then(function (both) {
+      /* Xtresse: list, filter by the pins, look up the few addresses left.
+         If the list cannot be had, the link is read as a page instead. */
+      var xtWork = !xtJobs.length ? Promise.resolve(null) : fetchXtresse(a, radius).then(function (xt) {
+        if (!xt.rows) {
+          return window.RP_SITES.fetchAll(xtJobs).then(function (fb) {
+            fb.notes.unshift(xt.error + '; the link was read as a web page instead');
+            return { fallback: fb };
+          });
+        }
+        var n = xt.rows.length;
+        msg('Xtresse: ' + n + ' of ' + xt.total + ' providers are near ' + (a.label || 'the search') + '. Checking their addresses…');
+        return locateXtresse(xt.rows, function (d, t) {
+          msg('Xtresse: checking address ' + d + ' of ' + t + '…');
+        }).then(function (loc) {
+          var note = 'Xtresse: ' + xt.total + ' providers in its list, ' + n + ' near enough to check';
+          if (loc.pins) note += '; ' + loc.pins + ' placed by Xtresse\'s map pin because the address could not be found';
+          return { set: xt, note: note };
+        });
+      });
+
+      return Promise.all([siteWork, proWork, xtWork]).then(function (both) {
         var out = both[0];
         var pro = both[1];
+        var xt = both[2];
+        if (xt && xt.set) { out.sets.push(xt.set); out.notes.push(xt.note); }
+        else if (xt && xt.fallback) {
+          out.sets = out.sets.concat(xt.fallback.sets);
+          out.notes = out.notes.concat(xt.fallback.notes);
+        }
         if (pro && pro.rows) {
           /* Prollenium's pins do not always match the address it lists:
              Specialty Dripps is pinned 1.4 mi from 80210 with a Highlands
@@ -712,7 +872,7 @@
       S.pool = {
         items: out,
         radius: p.radius,                        // how far out the websites were searched
-        remote: jobs.length > 0 || !!wantPro,    // whether anything came from outside
+        remote: jobs.length > 0 || !!wantPro || xtJobs.length > 0,   // whether anything came from outside
         notes: notes
       };
       applyFilters();
