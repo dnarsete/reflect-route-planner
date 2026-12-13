@@ -49,6 +49,16 @@ Lookups are remembered on that computer, so a repeat search is quick. A
 **Stop** button shows while a search runs; anything not located by then is
 left out.
 
+A link to the Xtresse site (xtresse.com) is not read as a web page. Find
+fetches Xtresse's provider list directly (`app.xtresse.com/api/locations`,
+the same list its own map loads; it has a map pin for every provider) and
+keeps only providers whose pin is within the radius plus 20 miles of the
+Search around point. Only those addresses are looked up, several at once,
+and the distance and route use the address, because some Xtresse pins sit
+miles from the address they list. A provider whose address cannot be found
+keeps its pin, and the Find message says how many. If the list cannot be
+fetched, the link is read as a web page instead and the message says so.
+
 A link to the Revanesse or Prollenium site is searched with the Prollenium
 directory's own search by area and radius, the same as ticking its box,
 because that page holds no providers until a search is made.
