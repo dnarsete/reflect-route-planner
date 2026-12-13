@@ -958,6 +958,8 @@
     body.textContent = '';
 
     if (!S.results.length) {
+      /* the heading must change too, or it keeps the last search's count */
+      $('findCount').textContent = '0 accounts found';
       wrap.classList.add('hide');
       empty.classList.remove('hide');
       empty.textContent = S.all.length
