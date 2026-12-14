@@ -632,7 +632,7 @@
     return [r.street, r.city, r.state, r.zip].filter(Boolean).join(', ');
   }
 
-  function locateXtresse(rows, onProgress) {
+  function locateFast(rows, onProgress) {
     var queue = rows.slice(), done = 0, misses = [], pins = 0;
     function put(r, hit) { r.lat = hit.lat; r.lng = hit.lng; r.geocode_quality = hit.quality; }
 
@@ -763,7 +763,7 @@
         }
         var n = xt.rows.length;
         msg('Xtresse: ' + n + ' of ' + xt.total + ' providers are near ' + (a.label || 'the search') + '. Checking their addresses…');
-        return locateXtresse(xt.rows, function (d, t) {
+        return locateFast(xt.rows, function (d, t) {
           msg('Xtresse: checking address ' + d + ' of ' + t + '…');
         }).then(function (loc) {
           var note = 'Xtresse: ' + xt.total + ' providers in its list, ' + n + ' near enough to check';
@@ -827,7 +827,18 @@
       var radius = parseFloat($('findRadius').value) || 5;
       var outOfReach = 0;
 
-      return narrowBeforeLocating(stage.geo, S.anchor, radius).then(function (nar) {
+      /* Rows from a directory search (BOTOX, JUVEDERM) were already limited
+         to this area by the directory, so they skip the state and ZIP
+         narrowing and are looked up several at a time. */
+      var quick = stage.geo.filter(function (r) { return r._quick; });
+      var slow = stage.geo.filter(function (r) { return !r._quick; });
+      quick.forEach(function (r) { r._near = true; });
+      var fast = quick.length
+        ? (msg('Checking ' + quick.length + ' directory address' + (quick.length === 1 ? '' : 'es') + '…'),
+           locateFast(quick, function (d, n) { msg('Checking directory address ' + d + ' of ' + n + '…'); }))
+        : Promise.resolve();
+
+      return fast.then(function () { return narrowBeforeLocating(slow, S.anchor, radius); }).then(function (nar) {
         outOfReach = nar.dropped;
         var todo = nar.rows;
         nar.rows.forEach(function (r) { r._near = true; });

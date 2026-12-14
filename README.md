@@ -36,6 +36,30 @@ pick it from the label suggestions on a site row and its address fills in; it
 then searches the area and radius set on Find. The links entered and the
 Prollenium tick are remembered on that computer.
 
+### Directories searched by location
+
+These are asked for the Search around area directly, so nothing is copied,
+pasted or uploaded:
+
+| Source | How |
+|---|---|
+| BOTOX Cosmetic directory | label suggestion; search address with location and 2/5/10/25 miles |
+| JUVEDERM directory | label suggestion; same kind of search address (discover.juvederm.com) |
+| Xtresse (any xtresse.com link) | its provider list, filtered by the search point |
+| Revanesse / Prollenium | the Prollenium search |
+
+The BOTOX and JUVEDERM directories show 10 providers a page in their own
+"relevance" order and say how many there are. Every page is read, up to 15
+pages (150 providers); past that the Find message says how many there were and
+that a smaller radius reads all of them. Their addresses are already limited
+to the area, so they are looked up several at a time.
+
+Sites checked and not connectable (December 2026): RealSelf refuses automated
+readers (403); Jeuveau (Evolus) answers only its own website; Restylane
+(Galderma) answers "no permission". When a link gives nothing, the Find
+message says why: refused (error 403), page not found (404), the address does
+not exist, or no addresses on the page.
+
 ### Big provider lists
 
 Some sites (national store locators) hand over their whole list, thousands

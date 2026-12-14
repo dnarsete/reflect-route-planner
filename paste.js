@@ -181,7 +181,19 @@
       .replace(/\b(the|a|an|llc|pllc|inc|pc|co|company|and)\b/g, ' ')
       .replace(/\s+/g, ' ').trim();
   }
-  function streetNum(s) { var m = (s || '').match(/^\d+/); return m ? m[0] : ''; }
+  /* House number plus the street's first word, past any N/S/E/W:
+     "425 South Cherry street" and "425 S Cherry St" are both "425 cherry",
+     while "100 Main St" and "100 Oak Ave" in one ZIP are not the same place.
+     (The number alone merged different practices once directories
+     brought in a hundred providers at a time.) */
+  var DIRS = /^(n|s|e|w|ne|nw|se|sw|north|south|east|west|northeast|northwest|southeast|southwest)\.?$/i;
+  function streetNum(s) {
+    var m = (s || '').match(/^\d+/);
+    if (!m) return '';
+    var words = (s || '').slice(m[0].length).toLowerCase().replace(/[^a-z0-9 ]/g, ' ').split(/\s+/).filter(Boolean);
+    while (words.length > 1 && DIRS.test(words[0])) words.shift();
+    return m[0] + (words.length ? ' ' + words[0] : '');
+  }
 
   function keys(r) {
     return {
@@ -385,8 +397,12 @@
   function fetchOnce(url) {
     return fetch(READER + url, { headers: { 'Accept': 'text/plain' } })
       .then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.text();
+        if (r.ok) return r.text();
+        return r.text().catch(function () { return ''; }).then(function (body) {
+          /* the reader answers 422 when the site's name does not exist */
+          if (/could not be resolved/i.test(body)) throw new Error('the site address could not be found; check the link');
+          throw new Error('HTTP ' + r.status);
+        });
       });
   }
 
@@ -408,20 +424,93 @@
      one, the anchor and radius from step 1 are used to build it - which
      is the point of setting them there. A URL with a path or a query of
      its own is left alone: that is a specific page you chose. */
+  /* Both Allergan directories (BOTOX Cosmetic and JUVÉDERM) take the
+     location and distance in the address, show 10 providers a page and
+     say how many there are in all ("86 Providers"). Checked around 80210:
+     2, 5, 10 and 25 miles all answer; their own sort is by "relevance",
+     not distance, and asking them to sort by distance does not work. So
+     every page is read (up to DIR_MAX_PAGES), not just the first. */
+  function dirMiles(r) { return r <= 2 ? 2 : (r <= 5 ? 5 : (r <= 10 ? 10 : 25)); }
+
   var TEMPLATES = [
     {
       host: /(^|\.)botoxcosmetic\.com$/i,
       label: 'BOTOX Cosmetic directory',
       start: 'https://www.botoxcosmetic.com/search',   // filled in when this label is picked
       searchPaths: ['', '/', '/search'],
-      /* the site only honours 2, 5 and 10 */
+      paged: true,
       build: function (p) {
-        var d = p.radius <= 2 ? 2 : (p.radius <= 5 ? 5 : 10);
         return 'https://www.botoxcosmetic.com/search?location=' +
-               encodeURIComponent(p.location) + '&distance=' + d + '-miles&page=1&sm=ALLE';
+               encodeURIComponent(p.location) + '&distance=' + dirMiles(p.radius) + '-miles&page=1&sm=ALLE';
+      }
+    },
+    {
+      host: /(^|\.)juvederm\.com$/i,
+      label: 'JUVEDERM directory',
+      start: 'https://discover.juvederm.com/search',
+      searchPaths: ['', '/', '/search', '/find-a-specialist'],
+      paged: true,
+      build: function (p) {
+        return 'https://discover.juvederm.com/search?location=' +
+               encodeURIComponent(p.location) + '&sort=relevance&distance=' + dirMiles(p.radius) + '-miles&page=1';
       }
     }
   ];
+
+  var DIR_PER_PAGE = 10, DIR_MAX_PAGES = 15;
+
+  /* page 1 says how many there are; the rest are read four at a time */
+  function fetchDirectory(job) {
+    return fetchPage(job.url).then(function (first) {
+      var rows = fromPage(first, job.source);
+      var m = first.match(/(\d[\d,]*)\s*\n*\s*Providers\b/i);
+      var total = m ? parseInt(m[1].replace(/,/g, ''), 10) : 0;
+      var pages = Math.min(Math.ceil(total / DIR_PER_PAGE), DIR_MAX_PAGES);
+      var want = [];
+      for (var k = 2; k <= pages; k++) want.push(job.url.replace(/([?&]page=)1(?=&|$)/, '$1' + k));
+
+      function lane() {
+        var u = want.shift();
+        if (!u) return Promise.resolve();
+        return fetchPage(u).then(function (t) { rows = rows.concat(fromPage(t, job.source)); },
+                                 function () { /* one page failing leaves the rest */ })
+          .then(lane);
+      }
+      var lanes = [];
+      for (var L = 0; L < Math.min(4, want.length); L++) lanes.push(lane());
+      return Promise.all(lanes).then(function () {
+        var seen = {}, out = [];
+        rows.forEach(function (r) {
+          var k = (r.name + '|' + r.street + '|' + r.zip).toLowerCase();
+          if (seen[k]) return;
+          seen[k] = 1;
+          r._quick = true;            /* the directory already limited these to the area */
+          out.push(r);
+        });
+        var note = '';
+        if (total > pages * DIR_PER_PAGE) {
+          note = job.source + ': ' + total + ' providers in this area; the first ' + (pages * DIR_PER_PAGE) +
+                 ' were read (in the directory\'s own order). A smaller radius reads all of them';
+        }
+        return { rows: out, total: total, text: first, note: note };
+      });
+    });
+  }
+
+  /* Say why a page gave nothing, from what the reader sent back. */
+  function whyEmpty(text, job) {
+    var t = String(text || '');
+    var code = (t.match(/Target URL returned error (\d{3})/) || [])[1];
+    if (/Access to this page has been denied|captcha/i.test(t) || code === '403' || code === '401' || code === '429') {
+      return job.source + ': the site refused the app\'s page reader' + (code ? ' (error ' + code + ')' : '');
+    }
+    if (code === '404') return job.source + ': page not found (error 404); check the link';
+    if (code) return job.source + ': the site returned error ' + code;
+    if (job.templated) {
+      return job.source + ': no providers found for this area. If you expected some, the site may have changed its search page';
+    }
+    return job.source + ': no provider addresses on the page (its list may only appear after a search on the site)';
+  }
 
   function templateFor(url) {
     var u;
@@ -903,10 +992,14 @@
     function worker() {
       var job = queue.shift();
       if (!job) return Promise.resolve();
-      return fetchPage(job.url).then(function (text) {
-        var rows = fromPage(text, job.source);
-        if (rows.length) sets.push({ source: job.source, rows: rows });
-        else notes.push(job.source + ': nothing readable (the page builds its list with script)');
+      var tpl = job.templated ? templateFor(job.url.split('?')[0]) : null;
+      var read = (job.templated && tpl && tpl.paged)
+        ? fetchDirectory(job)
+        : fetchPage(job.url).then(function (text) { return { rows: fromPage(text, job.source), text: text }; });
+      return read.then(function (res) {
+        if (res.rows.length) sets.push({ source: job.source, rows: res.rows });
+        else notes.push(whyEmpty(res.text, job));
+        if (res.note) notes.push(res.note);
       }).catch(function (e) {
         notes.push(job.source + ': ' + ((e && e.message) || 'could not be read'));
       }).then(function () {
