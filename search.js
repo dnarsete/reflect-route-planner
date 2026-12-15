@@ -816,13 +816,17 @@
       /* Every saved account goes into the pool with its distance, filters
          or not: the filters are applied afterwards, so loosening one later
          brings accounts back without searching again. */
-      if (wantSaved) {
-        S.all.forEach(function (c) {
-          if (typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
-          var d = miles(S.anchor, c);
-          out.push({ row: c, isNew: false, dist: d, sources: [c.source || 'saved'], conflicts: [], flagged: '' });
-        });
-      }
+      /* Saved accounts always go into the pool; "My saved accounts" decides
+         whether the ones no website found are shown (see inPlay), so
+         ticking or unticking it updates the list at once. */
+      var savedItem = {};
+      S.all.forEach(function (c) {
+        if (typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
+        var d = miles(S.anchor, c);
+        var item = { row: c, isNew: false, dist: d, sources: [c.source || 'saved'], conflicts: [], flagged: '', onlySaved: true };
+        if (c.id) savedItem[c.id] = item;
+        out.push(item);
+      });
 
       if (fetched.sets.length) {
         /* Rows read off websites carry no specialty unless a directory
@@ -843,7 +847,7 @@
         mergedSets = merged;
       }
 
-      return { p: p, out: out, merged: mergedSets, geo: pendingGeo, notes: notes };
+      return { p: p, out: out, merged: mergedSets, geo: pendingGeo, notes: notes, savedItem: savedItem };
     }).then(function (stage) {
       if (!stage) return;
       var p = stage.p, out = stage.out, notes = stage.notes || [];
@@ -876,17 +880,16 @@
         /* A website row with no map position cannot be measured, so it
            cannot be said to be near. It is left out (and counted), never
            listed as if it were in reach or sent to the route. */
-        var unplaced = 0, shownSaved = {};
+        var unplaced = 0;
         (stage.merged || []).forEach(function (m) {
           if (m.match) {
-            /* Already saved. With saved accounts ticked the saved copy is
-               listed already; without, list the saved copy here, as found
-               on this website, so it is not lost and not saved again. */
-            var c = m.match;
-            if (!wantSaved && c.id && !shownSaved[c.id] && typeof c.lat === 'number' && typeof c.lng === 'number') {
-              shownSaved[c.id] = 1;
-              out.push({ row: c, isNew: false, dist: miles(S.anchor, c), sources: m.sources.slice(),
-                         conflicts: [], flagged: '' });
+            /* Already saved: the saved copy is listed (never a second, new
+               copy), shown whether or not "My saved accounts" is ticked,
+               because a website found it, with that website as a source. */
+            var item = m.match.id && stage.savedItem[m.match.id];
+            if (item) {
+              item.onlySaved = false;
+              m.sources.forEach(function (src) { if (item.sources.indexOf(src) < 0) item.sources.push(src); });
             }
             return;
           }
@@ -941,10 +944,14 @@
      list at once - and the route follows, the same as unticking a row.
      Accounts the filters hide keep their tick, so loosening a filter
      brings them back as they were. */
+  /* A saved account no website found this search is shown only while
+     "My saved accounts" is ticked. */
+  function inPlay(r) { return !r.onlySaved || $('useSaved').checked; }
+
   function applyFilters() {
     if (!S.pool) return;
     var p = params();
-    S.results = S.pool.items.filter(function (r) { return passes(r.row, p, r.dist); });
+    S.results = S.pool.items.filter(function (r) { return inPlay(r) && passes(r.row, p, r.dist); });
     render();
 
     var out = S.results, notes = S.pool.notes || [];
@@ -954,7 +961,7 @@
     /* Only accounts within reach count as hidden: the far side of the
        state is not "hidden", it is just not near here. */
     var hidden = S.pool.items.filter(function (r) {
-      return (r.dist == null || r.dist <= p.radius) && !passes(r.row, p, r.dist);
+      return inPlay(r) && (r.dist == null || r.dist <= p.radius) && !passes(r.row, p, r.dist);
     }).length;
     if (hidden) parts.push(hidden + ' hidden by the filters');
     if (p.specs.length) {
@@ -1509,7 +1516,7 @@
 
     /* Search settings change which accounts are on the list; the list
        updates on its own, and the route follows it. */
-    ['findAnchor', 'findRadius', 'findTier', 'findDay', 'findChains', 'findOpen'].forEach(function (id) {
+    ['findAnchor', 'findRadius', 'findTier', 'findDay', 'findChains', 'findOpen', 'useSaved'].forEach(function (id) {
       $(id).addEventListener('change', filtersChanged);
     });
     $('findDay').addEventListener('change', showDayDate);
