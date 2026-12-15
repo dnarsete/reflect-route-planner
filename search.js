@@ -193,6 +193,11 @@
     return !Array.isArray(iv) || !iv.length;
   }
 
+  /* No specialty anywhere: a Specialty filter keeps it, marked. */
+  function specUnknown(c) {
+    return !((c && c.specialty) || []).length && document.querySelectorAll('#findSpecs input:checked').length > 0;
+  }
+
   /* Applied to saved accounts and to anything read off a website alike. */
   function passes(c, p, dist) {
     if (p.hideChains && isChain(c)) return false;
@@ -201,9 +206,12 @@
       var iv = (c.hours || {})[p.day];
       if (!Array.isArray(iv) || !iv.length) return false;
     }
+    /* Only an account known to be another specialty is left out. One whose
+       specialty is not listed anywhere stays in, marked, so the rep
+       decides: a directory or a name often does not say. */
     if (p.specs.length) {
       var tags = c.specialty || [];
-      if (!p.specs.some(function (w) { return tags.indexOf(w) >= 0; })) return false;
+      if (tags.length && !p.specs.some(function (w) { return tags.indexOf(w) >= 0; })) return false;
     }
     if (dist != null && dist > p.radius) return false;
     return true;
@@ -811,6 +819,15 @@
       }
 
       if (fetched.sets.length) {
+        /* Rows read off websites carry no specialty unless a directory
+           labelled them. Fill it from the name the way uploads are, so the
+           Specialty filter has something to go on. What stays empty is
+           "not listed": shown and marked, not hidden (see passes). */
+        fetched.sets.forEach(function (set) {
+          set.rows.forEach(function (r) {
+            if (!r.specialty || !r.specialty.length) r.specialty = window.RP_SITES.inferSpecialty(r.name);
+          });
+        });
         var merged = window.RP_SITES.crossReference(fetched.sets, wantSaved ? S.all : []);
         pendingGeo = merged.filter(function (m) {
           return !m.match && typeof m.row.lat !== 'number' && (m.row.street || m.row.zip);
@@ -921,6 +938,10 @@
       return (r.dist == null || r.dist <= p.radius) && !passes(r.row, p, r.dist);
     }).length;
     if (hidden) parts.push(hidden + ' hidden by the filters');
+    if (p.specs.length) {
+      var unk = out.filter(function (x) { return specUnknown(x.row); }).length;
+      if (unk) parts.push(unk + ' shown with specialty not listed');
+    }
     if (out.length > dayCap) parts.push('a route takes the ' + dayCap + ' closest');
     if (nNew) parts.push(nNew + ' new from websites');
     if (notes.length) parts.push(notes.join(' · '));
@@ -1030,6 +1051,7 @@
       if (r.isNew) notes.push('new');
       if (shut) notes.push('Closed on ' + DAY_LONG[dayKey] + 's, left off the route');
       if (r.flagged) notes.push(r.flagged);
+      if (specUnknown(r.row)) notes.push('specialty not listed');
       (r.conflicts || []).forEach(function (c) { notes.push(c.field + ': "' + c.a + '" vs "' + c.b + '"'); });
       td(notes.join('; '), (notes.length > 1 || shut) ? 'warn-text' : 'muted');
 
@@ -1389,6 +1411,7 @@
       var c = x.r.row, notes = [];
       if (x.r.isNew) notes.push('new');
       if (x.r.flagged) notes.push(x.r.flagged);
+      if (!(c.specialty || []).length) notes.push('specialty not listed');
       (x.r.conflicts || []).forEach(function (k) { notes.push(k.field + ': "' + k.a + '" vs "' + k.b + '"'); });
       all.push([
         i + 1, c.name || '', x.status, c.street || '', c.suite || '', c.city || '', c.state || '',
