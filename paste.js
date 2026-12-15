@@ -274,6 +274,10 @@
         var hit = findMerged(r);
         if (hit) {
           if (hit.entry.sources.indexOf(set.source) < 0) hit.entry.sources.push(set.source);
+          (r.specialty || []).forEach(function (t) {
+            var have = hit.entry.row.specialty || (hit.entry.row.specialty = []);
+            if (have.indexOf(t) < 0) have.push(t);
+          });
           conflictsBetween(hit.entry.row, r).forEach(function (c) {
             c.sourceA = hit.entry.sources[0]; c.sourceB = set.source;
             hit.entry.conflicts.push(c);
@@ -459,10 +463,34 @@
 
   var DIR_PER_PAGE = 10, DIR_MAX_PAGES = 15;
 
+  /* Both directories print a type above many providers ("MEDICAL SPA",
+     "DERMATOLOGY", "PLASTIC SURGERY"; 53 of 100 around 80601 had one).
+     Read it from the line just before each provider's heading. */
+  var DIR_TYPES = { 'MEDICAL SPA': 'Med spa', 'DERMATOLOGY': 'Dermatology', 'PLASTIC SURGERY': 'Plastic surgery',
+                    'FACIAL PLASTIC SURGERY': 'Facial plastics', 'COSMETIC SURGERY': 'Cosmetic surgery' };
+  function dirTypes(text) {
+    var map = {}, parts = String(text || '').split(/\n#+\s*\[/);
+    for (var i = 1; i < parts.length; i++) {
+      var name = clean(parts[i].split(']')[0]).toLowerCase();
+      var prev = parts[i - 1].trim().split('\n').map(clean).filter(Boolean);
+      var t = DIR_TYPES[(prev[prev.length - 1] || '').toUpperCase()];
+      if (name && t) map[name] = t;
+    }
+    return map;
+  }
+  function withTypes(rows, text) {
+    var map = dirTypes(text);
+    rows.forEach(function (r) {
+      var t = map[clean(r.name).toLowerCase()];
+      if (t) r.specialty = [t];
+    });
+    return rows;
+  }
+
   /* page 1 says how many there are; the rest are read four at a time */
   function fetchDirectory(job) {
     return fetchPage(job.url).then(function (first) {
-      var rows = fromPage(first, job.source);
+      var rows = withTypes(fromPage(first, job.source), first);
       var m = first.match(/(\d[\d,]*)\s*\n*\s*Providers\b/i);
       var total = m ? parseInt(m[1].replace(/,/g, ''), 10) : 0;
       var pages = Math.min(Math.ceil(total / DIR_PER_PAGE), DIR_MAX_PAGES);
@@ -472,7 +500,7 @@
       function lane() {
         var u = want.shift();
         if (!u) return Promise.resolve();
-        return fetchPage(u).then(function (t) { rows = rows.concat(fromPage(t, job.source)); },
+        return fetchPage(u).then(function (t) { rows = rows.concat(withTypes(fromPage(t, job.source), t)); },
                                  function () { /* one page failing leaves the rest */ })
           .then(lane);
       }
@@ -1067,6 +1095,7 @@
     templateFor: templateFor,
     fetchAll: fetchAll,
     crossReference: crossReference,
+    inferSpecialty: inferSpecialty,
     parse: parse,
     looksPerson: looksPerson,
     clean: clean

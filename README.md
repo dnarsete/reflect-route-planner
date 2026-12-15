@@ -54,6 +54,14 @@ pages (150 providers); past that the Find message says how many there were and
 that a smaller radius reads all of them. Their addresses are already limited
 to the area, so they are looked up several at a time.
 
+**Specialty of website accounts.** A provider read from a website gets its
+specialty from the directory's own label where there is one (BOTOX and
+JUVEDERM print MEDICAL SPA, DERMATOLOGY or PLASTIC SURGERY above many), and
+otherwise from its name, the same rule uploads use. With a Specialty ticked,
+an account known to be another specialty is hidden; one whose specialty is not
+listed anywhere stays in the list marked "specialty not listed", and the Find
+message counts them.
+
 Sites checked and not connectable (December 2026): RealSelf refuses automated
 readers (403); Jeuveau (Evolus) answers only its own website; Restylane
 (Galderma) answers "no permission". When a link gives nothing, the Find

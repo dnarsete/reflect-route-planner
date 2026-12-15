@@ -124,6 +124,12 @@
       .eq('status', 'active')
       .then(function (res) {
         S.all = (res && res.data) ? res.data : [];
+        /* Accounts saved with no specialty (website finds saved before the
+           name rule, uploads without a Specialty column) get one from the
+           name for filtering here. The saved record is not changed. */
+        S.all.forEach(function (c) {
+          if ((!c.specialty || !c.specialty.length) && window.RP_SITES) c.specialty = window.RP_SITES.inferSpecialty(c.name);
+        });
         $('savedCount').textContent = '(' + S.all.length + ')';
         renderSaved();
         return db().from('exclusions').select('name_pattern');
@@ -193,6 +199,11 @@
     return !Array.isArray(iv) || !iv.length;
   }
 
+  /* No specialty anywhere: a Specialty filter keeps it, marked. */
+  function specUnknown(c) {
+    return !((c && c.specialty) || []).length && document.querySelectorAll('#findSpecs input:checked').length > 0;
+  }
+
   /* Applied to saved accounts and to anything read off a website alike. */
   function passes(c, p, dist) {
     if (p.hideChains && isChain(c)) return false;
@@ -201,9 +212,12 @@
       var iv = (c.hours || {})[p.day];
       if (!Array.isArray(iv) || !iv.length) return false;
     }
+    /* Only an account known to be another specialty is left out. One whose
+       specialty is not listed anywhere stays in, marked, so the rep
+       decides: a directory or a name often does not say. */
     if (p.specs.length) {
       var tags = c.specialty || [];
-      if (!p.specs.some(function (w) { return tags.indexOf(w) >= 0; })) return false;
+      if (tags.length && !p.specs.some(function (w) { return tags.indexOf(w) >= 0; })) return false;
     }
     if (dist != null && dist > p.radius) return false;
     return true;
@@ -802,23 +816,40 @@
       /* Every saved account goes into the pool with its distance, filters
          or not: the filters are applied afterwards, so loosening one later
          brings accounts back without searching again. */
-      if (wantSaved) {
-        S.all.forEach(function (c) {
-          if (typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
-          var d = miles(S.anchor, c);
-          out.push({ row: c, isNew: false, dist: d, sources: [c.source || 'saved'], conflicts: [], flagged: '' });
-        });
-      }
+      /* Saved accounts always go into the pool; "My saved accounts" decides
+         whether the ones no website found are shown (see inPlay), so
+         ticking or unticking it updates the list at once. */
+      var savedItem = {};
+      S.all.forEach(function (c) {
+        if (typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
+        var d = miles(S.anchor, c);
+        /* a saved source can hold several names joined with " + " */
+        var item = { row: c, isNew: false, dist: d, sources: String(c.source || 'saved').split(/\s*\+\s*/).filter(Boolean),
+                     conflicts: [], flagged: '', onlySaved: true };
+        if (c.id) savedItem[c.id] = item;
+        out.push(item);
+      });
 
       if (fetched.sets.length) {
-        var merged = window.RP_SITES.crossReference(fetched.sets, wantSaved ? S.all : []);
+        /* Rows read off websites carry no specialty unless a directory
+           labelled them. Fill it from the name the way uploads are, so the
+           Specialty filter has something to go on. What stays empty is
+           "not listed": shown and marked, not hidden (see passes). */
+        fetched.sets.forEach(function (set) {
+          set.rows.forEach(function (r) {
+            if (!r.specialty || !r.specialty.length) r.specialty = window.RP_SITES.inferSpecialty(r.name);
+          });
+        });
+        /* Always compared with the saved list, ticked or not: a practice
+           already saved is never treated as new and saved a second time. */
+        var merged = window.RP_SITES.crossReference(fetched.sets, S.all);
         pendingGeo = merged.filter(function (m) {
           return !m.match && typeof m.row.lat !== 'number' && (m.row.street || m.row.zip);
         }).map(function (m) { return m.row; });
         mergedSets = merged;
       }
 
-      return { p: p, out: out, merged: mergedSets, geo: pendingGeo, notes: notes };
+      return { p: p, out: out, merged: mergedSets, geo: pendingGeo, notes: notes, savedItem: savedItem };
     }).then(function (stage) {
       if (!stage) return;
       var p = stage.p, out = stage.out, notes = stage.notes || [];
@@ -853,7 +884,17 @@
            listed as if it were in reach or sent to the route. */
         var unplaced = 0;
         (stage.merged || []).forEach(function (m) {
-          if (m.match) return;                        /* already saved - the saved copy is listed */
+          if (m.match) {
+            /* Already saved: the saved copy is listed (never a second, new
+               copy), shown whether or not "My saved accounts" is ticked,
+               because a website found it, with that website as a source. */
+            var item = m.match.id && stage.savedItem[m.match.id];
+            if (item) {
+              item.onlySaved = false;
+              m.sources.forEach(function (src) { if (item.sources.indexOf(src) < 0) item.sources.push(src); });
+            }
+            return;
+          }
           if (typeof m.row.lat !== 'number' || typeof m.row.lng !== 'number') {
             if (m.row._near || !stage.geo.length || stage.geo.indexOf(m.row) < 0) unplaced++;
             return;
@@ -905,10 +946,14 @@
      list at once - and the route follows, the same as unticking a row.
      Accounts the filters hide keep their tick, so loosening a filter
      brings them back as they were. */
+  /* A saved account no website found this search is shown only while
+     "My saved accounts" is ticked. */
+  function inPlay(r) { return !r.onlySaved || $('useSaved').checked; }
+
   function applyFilters() {
     if (!S.pool) return;
     var p = params();
-    S.results = S.pool.items.filter(function (r) { return passes(r.row, p, r.dist); });
+    S.results = S.pool.items.filter(function (r) { return inPlay(r) && passes(r.row, p, r.dist); });
     render();
 
     var out = S.results, notes = S.pool.notes || [];
@@ -918,9 +963,13 @@
     /* Only accounts within reach count as hidden: the far side of the
        state is not "hidden", it is just not near here. */
     var hidden = S.pool.items.filter(function (r) {
-      return (r.dist == null || r.dist <= p.radius) && !passes(r.row, p, r.dist);
+      return inPlay(r) && (r.dist == null || r.dist <= p.radius) && !passes(r.row, p, r.dist);
     }).length;
     if (hidden) parts.push(hidden + ' hidden by the filters');
+    if (p.specs.length) {
+      var unk = out.filter(function (x) { return specUnknown(x.row); }).length;
+      if (unk) parts.push(unk + ' shown with specialty not listed');
+    }
     if (out.length > dayCap) parts.push('a route takes the ' + dayCap + ' closest');
     if (nNew) parts.push(nNew + ' new from websites');
     if (notes.length) parts.push(notes.join(' · '));
@@ -1030,6 +1079,7 @@
       if (r.isNew) notes.push('new');
       if (shut) notes.push('Closed on ' + DAY_LONG[dayKey] + 's, left off the route');
       if (r.flagged) notes.push(r.flagged);
+      if (specUnknown(r.row)) notes.push('specialty not listed');
       (r.conflicts || []).forEach(function (c) { notes.push(c.field + ': "' + c.a + '" vs "' + c.b + '"'); });
       td(notes.join('; '), (notes.length > 1 || shut) ? 'warn-text' : 'muted');
 
@@ -1389,6 +1439,7 @@
       var c = x.r.row, notes = [];
       if (x.r.isNew) notes.push('new');
       if (x.r.flagged) notes.push(x.r.flagged);
+      if (!(c.specialty || []).length) notes.push('specialty not listed');
       (x.r.conflicts || []).forEach(function (k) { notes.push(k.field + ': "' + k.a + '" vs "' + k.b + '"'); });
       all.push([
         i + 1, c.name || '', x.status, c.street || '', c.suite || '', c.city || '', c.state || '',
@@ -1467,7 +1518,7 @@
 
     /* Search settings change which accounts are on the list; the list
        updates on its own, and the route follows it. */
-    ['findAnchor', 'findRadius', 'findTier', 'findDay', 'findChains', 'findOpen'].forEach(function (id) {
+    ['findAnchor', 'findRadius', 'findTier', 'findDay', 'findChains', 'findOpen', 'useSaved'].forEach(function (id) {
       $(id).addEventListener('change', filtersChanged);
     });
     $('findDay').addEventListener('change', showDayDate);
