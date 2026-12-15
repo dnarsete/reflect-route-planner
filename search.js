@@ -124,6 +124,12 @@
       .eq('status', 'active')
       .then(function (res) {
         S.all = (res && res.data) ? res.data : [];
+        /* Accounts saved with no specialty (website finds saved before the
+           name rule, uploads without a Specialty column) get one from the
+           name for filtering here. The saved record is not changed. */
+        S.all.forEach(function (c) {
+          if ((!c.specialty || !c.specialty.length) && window.RP_SITES) c.specialty = window.RP_SITES.inferSpecialty(c.name);
+        });
         $('savedCount').textContent = '(' + S.all.length + ')';
         renderSaved();
         return db().from('exclusions').select('name_pattern');
@@ -828,7 +834,9 @@
             if (!r.specialty || !r.specialty.length) r.specialty = window.RP_SITES.inferSpecialty(r.name);
           });
         });
-        var merged = window.RP_SITES.crossReference(fetched.sets, wantSaved ? S.all : []);
+        /* Always compared with the saved list, ticked or not: a practice
+           already saved is never treated as new and saved a second time. */
+        var merged = window.RP_SITES.crossReference(fetched.sets, S.all);
         pendingGeo = merged.filter(function (m) {
           return !m.match && typeof m.row.lat !== 'number' && (m.row.street || m.row.zip);
         }).map(function (m) { return m.row; });
@@ -868,9 +876,20 @@
         /* A website row with no map position cannot be measured, so it
            cannot be said to be near. It is left out (and counted), never
            listed as if it were in reach or sent to the route. */
-        var unplaced = 0;
+        var unplaced = 0, shownSaved = {};
         (stage.merged || []).forEach(function (m) {
-          if (m.match) return;                        /* already saved - the saved copy is listed */
+          if (m.match) {
+            /* Already saved. With saved accounts ticked the saved copy is
+               listed already; without, list the saved copy here, as found
+               on this website, so it is not lost and not saved again. */
+            var c = m.match;
+            if (!wantSaved && c.id && !shownSaved[c.id] && typeof c.lat === 'number' && typeof c.lng === 'number') {
+              shownSaved[c.id] = 1;
+              out.push({ row: c, isNew: false, dist: miles(S.anchor, c), sources: m.sources.slice(),
+                         conflicts: [], flagged: '' });
+            }
+            return;
+          }
           if (typeof m.row.lat !== 'number' || typeof m.row.lng !== 'number') {
             if (m.row._near || !stage.geo.length || stage.geo.indexOf(m.row) < 0) unplaced++;
             return;
