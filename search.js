@@ -823,7 +823,9 @@
       S.all.forEach(function (c) {
         if (typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
         var d = miles(S.anchor, c);
-        var item = { row: c, isNew: false, dist: d, sources: [c.source || 'saved'], conflicts: [], flagged: '', onlySaved: true };
+        /* a saved source can hold several names joined with " + " */
+        var item = { row: c, isNew: false, dist: d, sources: String(c.source || 'saved').split(/\s*\+\s*/).filter(Boolean),
+                     conflicts: [], flagged: '', onlySaved: true };
         if (c.id) savedItem[c.id] = item;
         out.push(item);
       });
