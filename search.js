@@ -903,11 +903,12 @@
       var runJobs = jobs, dirPts = null;
       if (way.b) {
         dirPts = wayPoints(WAY_DIR_STEP * radius, WAY_MAX_PTS);
-        way.points = dirPts.length;
+        way.points = 0;                      /* said in the note only when a directory used them */
         runJobs = [];
         jobs.forEach(function (j) {
           var tpl = j.templated && window.RP_SITES.templateFor(j.url.split('?')[0]);
           if (!tpl) { runJobs.push(j); return; }
+          way.points = dirPts.length;
           dirPts.forEach(function (pt, i) {
             var loc = (i === 0 && a.label !== 'Current location') ? a.label
               : (i === dirPts.length - 1) ? way.b.label
