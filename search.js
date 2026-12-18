@@ -297,6 +297,32 @@
       }
       g.list.push(c);
     });
+    /* Same address and suite, and one name inside the other: "The Luxe
+       Room" and "The Luxe Room Denver"; "Lisa Gieseke DO", "Defy Medical
+       Spa" and "Lisa Gieseke DO (Defy Medical Spa)". Groups at one address
+       are joined until nothing more joins; unrelated names stay apart. */
+    function names(g) { return g.list.map(function (c) { return savedName(c.name); }).filter(function (n) { return n.length >= 6; }); }
+    function related(g, h) {
+      var a = names(g), b = names(h);
+      return a.some(function (x) { return b.some(function (y) { return x.indexOf(y) >= 0 || y.indexOf(x) >= 0; }); });
+    }
+    Object.keys(byAddr).forEach(function (ak) {
+      var at = byAddr[ak], joined = true;
+      while (joined && at.length > 1) {
+        joined = false;
+        for (var i = 0; i < at.length && !joined; i++) {
+          for (var j = i + 1; j < at.length && !joined; j++) {
+            if (related(at[i], at[j])) {
+              at[i].list = at[i].list.concat(at[j].list);
+              at[i].ph = at[i].ph.concat(at[j].ph);
+              groups.splice(groups.indexOf(at[j]), 1);
+              at.splice(j, 1);
+              joined = true;
+            }
+          }
+        }
+      }
+    });
     groups.forEach(function (g) {
       g.rep = g.list.reduce(function (best, c) { return fullness(c) > fullness(best) ? c : best; }, g.list[0]);
     });

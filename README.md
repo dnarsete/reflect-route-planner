@@ -63,8 +63,8 @@ radii apart with a 1.25-radius circle, and Xtresse, saved accounts and big
 website lists are filtered by distance from the line. Changing the ending point
 searches again. With "Back where I started" nothing changes from before.
 
-**Saved copies.** A practice saved more than once (same address, and the same
-name or phone) is listed once, using its fullest copy; the note says how many
+**Saved copies.** A practice saved more than once (same address and suite, and the same
+name, the same phone, or one name inside the other) is listed once, using its fullest copy; the note says how many
 copies there are, so the extras can be deleted in Manage. Nothing is deleted
 automatically.
 
