@@ -398,26 +398,105 @@
      sometimes snapshots the empty shell - roughly one read in three came
      back at 5 KB with nothing in it while the same URL gave 32 KB on the
      next try. A short shell is the tell; read it again. */
-  function fetchOnce(url) {
-    return fetch(READER + url, { headers: { 'Accept': 'text/plain' } })
-      .then(function (r) {
-        if (r.ok) return r.text();
-        return r.text().catch(function () { return ''; }).then(function (body) {
-          /* the reader answers 422 when the site's name does not exist */
-          if (/could not be resolved/i.test(body)) throw new Error('the site address could not be found; check the link');
-          throw new Error('HTTP ' + r.status);
-        });
-      });
+  /* The reader allows 20 requests a minute from one place without an API
+     key (Jina's published limit) and answers 429 "too many requests" past
+     that. So reads are paced to READER_PER_MIN a minute; a 429 still waits
+     and tries again rather than losing the page; and a page read in the
+     last half hour is not read again (a re-search after changing a filter
+     or the radius reuses it). */
+  var READER_PER_MIN = 18, READER_TRIES = 4, CACHE_MS = 30 * 60 * 1000;
+  var started = [], pageCache = new Map();
+
+  /* Stop: ends page reading at once, including any wait for the reader's
+     limit, and cancels reads under way. What was read before stays. */
+  var halted = false, inFlight = [], sleepers = [];
+  function halt() {
+    halted = true;
+    inFlight.forEach(function (c) { try { c.abort(); } catch (e) {} });
+    inFlight = [];
+    sleepers.forEach(function (z) { clearTimeout(z.t); z.no(new Error('stopped')); });
+    sleepers = [];
   }
+  function resume() { halted = false; prog = { planned: 0, done: 0 }; }
+
+  /* Pages planned and read in this search, for the progress message. A
+     directory's page count is known once its first page is read. */
+  var prog = { planned: 0, done: 0 };
+  function progressText() {
+    var left = Math.max(0, prog.planned - prog.done);
+    var mins = Math.ceil(left / READER_PER_MIN);
+    return 'read ' + prog.done + ' of about ' + prog.planned + (prog.planned === 1 ? ' page' : ' pages') +
+           (left > READER_PER_MIN ? ', up to about ' + mins + ' min left' : '');
+  }
+  function counted(p) {
+    function tick() { prog.done++; if (!halted) waitNote('Reading site pages · ' + progressText() + '…'); }
+    return p.then(function (t) { tick(); return t; }, function (e) { tick(); throw e; });
+  }
+  function sleep(ms) {
+    if (halted) return Promise.reject(new Error('stopped'));
+    return new Promise(function (go, no) {
+      var z = { no: no };
+      z.t = setTimeout(function () { sleepers = sleepers.filter(function (x) { return x !== z; }); go(); }, ms);
+      sleepers.push(z);
+    });
+  }
+
+  function waitNote(t) { if (window.RP_SITES && window.RP_SITES.onWait) window.RP_SITES.onWait(t); }
+
+  /* Full speed until the reader says "too many requests"; then paced to
+     READER_PER_MIN a minute for the next PACE_MS. (Measured 15 Dec: about
+     20 directory pages in 23 s with none refused, so short bursts above 20
+     are accepted; only long searches were refused.) */
+  var PACE_MS = 2 * 60 * 1000, pacedUntil = 0;
+
+  function readerSlot() {
+    if (halted) return Promise.reject(new Error('stopped'));
+    var now = Date.now();
+    while (started.length && now - started[0] >= 60000) started.shift();
+    if (now >= pacedUntil || started.length < READER_PER_MIN) { started.push(now); return Promise.resolve(); }
+    var wait = 60000 - (now - started[0]) + 50;
+    waitNote('Waiting for the page reader (it allows ' + READER_PER_MIN + ' pages a minute) · ' + progressText() + '…');
+    return sleep(wait).then(readerSlot);
+  }
+
+  function fetchOnce(url, tries) {
+    tries = tries || 1;
+    var hit = pageCache.get(url);
+    if (hit && Date.now() - hit.at < CACHE_MS) return Promise.resolve(hit.text);
+    var ctl = window.AbortController ? new AbortController() : null;
+    return readerSlot().then(function () {
+      if (ctl) inFlight.push(ctl);
+      return fetch(READER + url, { headers: { 'Accept': 'text/plain' }, signal: ctl ? ctl.signal : undefined });
+    }).then(function (r) {
+      if (ctl) inFlight = inFlight.filter(function (c) { return c !== ctl; });
+      if (r.ok) return r.text();
+      if (r.status === 429) pacedUntil = Date.now() + PACE_MS;   /* slow down from here on */
+      if (r.status === 429 && tries < READER_TRIES) {
+        var after = parseInt(r.headers.get('Retry-After'), 10);
+        var wait = (after > 0 ? after * 1000 : 20000) * tries;
+        waitNote('The page reader asked to slow down; trying again in ' + Math.round(wait / 1000) + ' seconds · ' + progressText() + '…');
+        return sleep(wait).then(function () { return fetchOnce(url, tries + 1); });
+      }
+      return r.text().catch(function () { return ''; }).then(function (body) {
+        /* the reader answers 422 when the site's name does not exist */
+        if (/could not be resolved/i.test(body)) throw new Error('the site address could not be found; check the link');
+        if (r.status === 429) throw new Error('the page reader refused more requests for now (error 429); search again in a minute');
+        throw new Error('HTTP ' + r.status);
+      });
+    });
+  }
+
+  function remember(url, text) { pageCache.set(url, { at: Date.now(), text: text }); }
 
   function fetchPage(url, attempt) {
     attempt = attempt || 1;
     return fetchOnce(url).then(function (text) {
       var thin = text.length < 10000 && parse(text).length === 0;
       if (thin && attempt < 3) {
-        return new Promise(function (go) { setTimeout(go, 1500); })
-          .then(function () { return fetchPage(url, attempt + 1); });
+        pageCache.delete(url);                 /* an empty shell is not kept */
+        return sleep(1500).then(function () { return fetchPage(url, attempt + 1); });
       }
+      if (!thin) remember(url, text);
       return text;
     });
   }
@@ -489,19 +568,21 @@
 
   /* page 1 says how many there are; the rest are read four at a time */
   function fetchDirectory(job) {
-    return fetchPage(job.url).then(function (first) {
+    return counted(fetchPage(job.url)).then(function (first) {
       var rows = withTypes(fromPage(first, job.source), first);
-      var m = first.match(/(\d[\d,]*)\s*\n*\s*Providers\b/i);
+      var m = first.match(/(\d[\d,]*)\s*\n*\s*Providers?\b/i);   // "1 Provider" is singular
       var total = m ? parseInt(m[1].replace(/,/g, ''), 10) : 0;
       var pages = Math.min(Math.ceil(total / DIR_PER_PAGE), DIR_MAX_PAGES);
       var want = [];
       for (var k = 2; k <= pages; k++) want.push(job.url.replace(/([?&]page=)1(?=&|$)/, '$1' + k));
+      prog.planned += want.length;
 
+      var missed = 0, got = 1;
       function lane() {
         var u = want.shift();
-        if (!u) return Promise.resolve();
-        return fetchPage(u).then(function (t) { rows = rows.concat(withTypes(fromPage(t, job.source), t)); },
-                                 function () { /* one page failing leaves the rest */ })
+        if (!u || halted) return Promise.resolve();
+        return counted(fetchPage(u)).then(function (t) { got++; rows = rows.concat(withTypes(fromPage(t, job.source), t)); },
+                                 function () { if (!halted) missed++; /* the rest still count; this one is reported */ })
           .then(lane);
       }
       var lanes = [];
@@ -516,7 +597,11 @@
           out.push(r);
         });
         var note = '';
-        if (total > pages * DIR_PER_PAGE) {
+        if (halted && got < Math.max(pages, 1)) {
+          note = job.source + ': reading stopped after ' + got + ' of ' + pages + ' result pages';
+        } else if (missed) {
+          note = job.source + ': ' + missed + ' of ' + pages + ' result pages could not be read, so some providers are missing; search again to try them';
+        } else if (total > pages * DIR_PER_PAGE) {
           note = job.source + ': ' + total + ' providers in this area; the first ' + (pages * DIR_PER_PAGE) +
                  ' were read (in the directory\'s own order). A smaller radius reads all of them';
         }
@@ -535,7 +620,10 @@
     if (code === '404') return job.source + ': page not found (error 404); check the link';
     if (code) return job.source + ': the site returned error ' + code;
     if (job.templated) {
-      return job.source + ': no providers found for this area. If you expected some, the site may have changed its search page';
+      /* "0 Providers" is the directory's own answer: none there. Normal
+         for a search point along the way; nothing to report. */
+      if (/(^|\n)\s*0\s*\n*\s*Providers?\b/i.test(t)) return null;
+      return job.source + ': no providers could be read for this area (the page came back without a list). If this repeats, the site may have changed its search page';
     }
     return job.source + ': no provider addresses on the page (its list may only appear after a search on the site)';
   }
@@ -590,6 +678,8 @@
     if (!n) return true;
     var t = n.replace(/^[#*\->\s]+/, '').trim();      /* markdown headings and bullets */
     if (/click here|online store|learn more|read more|sign up|subscribe|book now|schedule now/i.test(t)) return true;
+    /* a directory's own page title ("Directory - JUVÉDERM®"), not a practice */
+    if (/^(directory|all providers|providers|search results)(\s*[-–|].*)?$/i.test(t)) return true;
     if (/[?!]$/.test(t)) return true;
     return !t || /^!?image\b/i.test(t) ||
            /^(get directions|directions|book|call|website|email|home|menu|location|hours|contact|about|services|our team|find a provider)/i.test(t) ||
@@ -1013,22 +1103,49 @@
   /* Fetch every listed site, a few at a time. Different hosts, so there
      is no reason to queue them; four lanes keeps it quick without
      leaning on the reader. */
+  /* Provider searches checked in December 2026 that do not let an outside
+     app read them. Reading them only costs time and returns nothing, so
+     they are skipped and the note says why. */
+  var CLOSED = [
+    { host: /(^|\.)(evolus\.com|jeuveau\.com)$/i,
+      why: 'Evolus (Jeuveau) shares its practice search only with its own website, so the app cannot read it' },
+    { host: /(^|\.)restylaneusa\.com$/i,
+      why: 'Galderma (Restylane) does not allow outside use of its specialist search' },
+    { host: /(^|\.)realself\.com$/i,
+      why: 'RealSelf refuses automated page readers' }
+  ];
+  function closedSite(url) {
+    var h = '';
+    try { h = new URL(url).hostname; } catch (e) { return null; }
+    for (var i = 0; i < CLOSED.length; i++) if (CLOSED[i].host.test(h)) return CLOSED[i].why;
+    return null;
+  }
+
   function fetchAll(jobs, onProgress) {
     var sets = [], notes = [], done = 0;
     var queue = jobs.slice();
+    prog.planned += jobs.filter(function (j) { return !closedSite(j.url); }).length;
 
     function worker() {
       var job = queue.shift();
-      if (!job) return Promise.resolve();
+      if (!job || halted) return Promise.resolve();
+      var shut = closedSite(job.url);
+      if (shut) {
+        notes.push(job.source + ': ' + shut + '. Nothing was read from it');
+        done++;
+        if (onProgress) onProgress(done, jobs.length);
+        return worker();
+      }
       var tpl = job.templated ? templateFor(job.url.split('?')[0]) : null;
       var read = (job.templated && tpl && tpl.paged)
         ? fetchDirectory(job)
-        : fetchPage(job.url).then(function (text) { return { rows: fromPage(text, job.source), text: text }; });
+        : counted(fetchPage(job.url)).then(function (text) { return { rows: fromPage(text, job.source), text: text }; });
       return read.then(function (res) {
         if (res.rows.length) sets.push({ source: job.source, rows: res.rows });
-        else notes.push(whyEmpty(res.text, job));
+        else { var why = whyEmpty(res.text, job); if (why) notes.push(why); }
         if (res.note) notes.push(res.note);
       }).catch(function (e) {
+        if (halted) return;                    /* stopped: not a failure of the site */
         notes.push(job.source + ': ' + ((e && e.message) || 'could not be read'));
       }).then(function () {
         done++;
@@ -1093,9 +1210,14 @@
   window.RP_SITES = {
     gather: gather,
     templateFor: templateFor,
+    streetKey: streetNum,
+    closedSite: closedSite,
     fetchAll: fetchAll,
     crossReference: crossReference,
     inferSpecialty: inferSpecialty,
+    halt: halt,
+    resume: resume,
+    progress: progressText,
     parse: parse,
     looksPerson: looksPerson,
     clean: clean
