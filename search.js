@@ -891,7 +891,9 @@
 
       var siteWork = runJobs.length
         ? (msg('Reading ' + runJobs.length + ' site search' + (runJobs.length === 1 ? '' : 'es') + '…'),
-           window.RP_SITES.fetchAll(runJobs, function (d, n) { msg('Read ' + d + ' of ' + n + ' site searches…'); }))
+           window.RP_SITES.fetchAll(runJobs, function (d, n) {
+             msg('Read ' + d + ' of ' + n + ' site searches · ' + window.RP_SITES.progress() + '…');
+           }))
         : Promise.resolve({ sets: [], notes: [] });
 
       var proWork = !wantPro ? Promise.resolve(null)

@@ -417,7 +417,21 @@
     sleepers.forEach(function (z) { clearTimeout(z.t); z.no(new Error('stopped')); });
     sleepers = [];
   }
-  function resume() { halted = false; }
+  function resume() { halted = false; prog = { planned: 0, done: 0 }; }
+
+  /* Pages planned and read in this search, for the progress message. A
+     directory's page count is known once its first page is read. */
+  var prog = { planned: 0, done: 0 };
+  function progressText() {
+    var left = Math.max(0, prog.planned - prog.done);
+    var mins = Math.ceil(left / READER_PER_MIN);
+    return 'read ' + prog.done + ' of about ' + prog.planned + (prog.planned === 1 ? ' page' : ' pages') +
+           (left > READER_PER_MIN ? ', up to about ' + mins + ' min left' : '');
+  }
+  function counted(p) {
+    function tick() { prog.done++; if (!halted) waitNote('Reading site pages · ' + progressText() + '…'); }
+    return p.then(function (t) { tick(); return t; }, function (e) { tick(); throw e; });
+  }
   function sleep(ms) {
     if (halted) return Promise.reject(new Error('stopped'));
     return new Promise(function (go, no) {
@@ -435,7 +449,7 @@
     while (started.length && now - started[0] >= 60000) started.shift();
     if (started.length < READER_PER_MIN) { started.push(now); return Promise.resolve(); }
     var wait = 60000 - (now - started[0]) + 50;
-    waitNote('Waiting for the page reader, which allows ' + READER_PER_MIN + ' pages a minute…');
+    waitNote('Waiting for the page reader (it allows ' + READER_PER_MIN + ' pages a minute) · ' + progressText() + '…');
     return sleep(wait).then(readerSlot);
   }
 
@@ -453,7 +467,7 @@
       if (r.status === 429 && tries < READER_TRIES) {
         var after = parseInt(r.headers.get('Retry-After'), 10);
         var wait = (after > 0 ? after * 1000 : 20000) * tries;
-        waitNote('The page reader asked to slow down; trying again in ' + Math.round(wait / 1000) + ' seconds…');
+        waitNote('The page reader asked to slow down; trying again in ' + Math.round(wait / 1000) + ' seconds · ' + progressText() + '…');
         return sleep(wait).then(function () { return fetchOnce(url, tries + 1); });
       }
       return r.text().catch(function () { return ''; }).then(function (body) {
@@ -547,19 +561,20 @@
 
   /* page 1 says how many there are; the rest are read four at a time */
   function fetchDirectory(job) {
-    return fetchPage(job.url).then(function (first) {
+    return counted(fetchPage(job.url)).then(function (first) {
       var rows = withTypes(fromPage(first, job.source), first);
       var m = first.match(/(\d[\d,]*)\s*\n*\s*Providers?\b/i);   // "1 Provider" is singular
       var total = m ? parseInt(m[1].replace(/,/g, ''), 10) : 0;
       var pages = Math.min(Math.ceil(total / DIR_PER_PAGE), DIR_MAX_PAGES);
       var want = [];
       for (var k = 2; k <= pages; k++) want.push(job.url.replace(/([?&]page=)1(?=&|$)/, '$1' + k));
+      prog.planned += want.length;
 
       var missed = 0;
       function lane() {
         var u = want.shift();
         if (!u || halted) return Promise.resolve();
-        return fetchPage(u).then(function (t) { rows = rows.concat(withTypes(fromPage(t, job.source), t)); },
+        return counted(fetchPage(u)).then(function (t) { rows = rows.concat(withTypes(fromPage(t, job.source), t)); },
                                  function () { if (!halted) missed++; /* the rest still count; this one is reported */ })
           .then(lane);
       }
@@ -596,7 +611,10 @@
     if (code === '404') return job.source + ': page not found (error 404); check the link';
     if (code) return job.source + ': the site returned error ' + code;
     if (job.templated) {
-      return job.source + ': no providers found for this area. If you expected some, the site may have changed its search page';
+      /* "0 Providers" is the directory's own answer: none there. Normal
+         for a search point along the way; nothing to report. */
+      if (/(^|\n)\s*0\s*\n*\s*Providers?\b/i.test(t)) return null;
+      return job.source + ': no providers could be read for this area (the page came back without a list). If this repeats, the site may have changed its search page';
     }
     return job.source + ': no provider addresses on the page (its list may only appear after a search on the site)';
   }
@@ -1097,6 +1115,7 @@
   function fetchAll(jobs, onProgress) {
     var sets = [], notes = [], done = 0;
     var queue = jobs.slice();
+    prog.planned += jobs.filter(function (j) { return !closedSite(j.url); }).length;
 
     function worker() {
       var job = queue.shift();
@@ -1111,10 +1130,10 @@
       var tpl = job.templated ? templateFor(job.url.split('?')[0]) : null;
       var read = (job.templated && tpl && tpl.paged)
         ? fetchDirectory(job)
-        : fetchPage(job.url).then(function (text) { return { rows: fromPage(text, job.source), text: text }; });
+        : counted(fetchPage(job.url)).then(function (text) { return { rows: fromPage(text, job.source), text: text }; });
       return read.then(function (res) {
         if (res.rows.length) sets.push({ source: job.source, rows: res.rows });
-        else notes.push(whyEmpty(res.text, job));
+        else { var why = whyEmpty(res.text, job); if (why) notes.push(why); }
         if (res.note) notes.push(res.note);
       }).catch(function (e) {
         if (halted) return;                    /* stopped: not a failure of the site */
@@ -1189,6 +1208,7 @@
     inferSpecialty: inferSpecialty,
     halt: halt,
     resume: resume,
+    progress: progressText,
     parse: parse,
     looksPerson: looksPerson,
     clean: clean
