@@ -68,6 +68,14 @@ name or phone) is listed once, using its fullest copy; the note says how many
 copies there are, so the extras can be deleted in Manage. Nothing is deleted
 automatically.
 
+**Page reader limit.** Web pages are read through Jina Reader, which allows
+20 requests a minute without an API key and answers 429 past that. Reads are
+paced to 18 a minute, a 429 is waited out and tried again, and a page read in
+the last 30 minutes is reused. A directory results page that still cannot be
+read is reported in the Find message instead of being skipped quietly. Large
+searches (25 miles, or along a long way) therefore take longer, a few minutes
+at most.
+
 **Closed locators.** Links to Evolus (Jeuveau), Restylane and RealSelf are not
 read; the Find message says why.
 

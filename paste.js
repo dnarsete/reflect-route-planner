@@ -398,26 +398,61 @@
      sometimes snapshots the empty shell - roughly one read in three came
      back at 5 KB with nothing in it while the same URL gave 32 KB on the
      next try. A short shell is the tell; read it again. */
-  function fetchOnce(url) {
-    return fetch(READER + url, { headers: { 'Accept': 'text/plain' } })
-      .then(function (r) {
-        if (r.ok) return r.text();
-        return r.text().catch(function () { return ''; }).then(function (body) {
-          /* the reader answers 422 when the site's name does not exist */
-          if (/could not be resolved/i.test(body)) throw new Error('the site address could not be found; check the link');
-          throw new Error('HTTP ' + r.status);
-        });
-      });
+  /* The reader allows 20 requests a minute from one place without an API
+     key (Jina's published limit) and answers 429 "too many requests" past
+     that. So reads are paced to READER_PER_MIN a minute; a 429 still waits
+     and tries again rather than losing the page; and a page read in the
+     last half hour is not read again (a re-search after changing a filter
+     or the radius reuses it). */
+  var READER_PER_MIN = 18, READER_TRIES = 4, CACHE_MS = 30 * 60 * 1000;
+  var started = [], pageCache = new Map();
+
+  function waitNote(t) { if (window.RP_SITES && window.RP_SITES.onWait) window.RP_SITES.onWait(t); }
+
+  function readerSlot() {
+    var now = Date.now();
+    while (started.length && now - started[0] >= 60000) started.shift();
+    if (started.length < READER_PER_MIN) { started.push(now); return Promise.resolve(); }
+    var wait = 60000 - (now - started[0]) + 50;
+    waitNote('Waiting for the page reader, which allows ' + READER_PER_MIN + ' pages a minute…');
+    return new Promise(function (go) { setTimeout(go, wait); }).then(readerSlot);
   }
+
+  function fetchOnce(url, tries) {
+    tries = tries || 1;
+    var hit = pageCache.get(url);
+    if (hit && Date.now() - hit.at < CACHE_MS) return Promise.resolve(hit.text);
+    return readerSlot().then(function () {
+      return fetch(READER + url, { headers: { 'Accept': 'text/plain' } });
+    }).then(function (r) {
+      if (r.ok) return r.text();
+      if (r.status === 429 && tries < READER_TRIES) {
+        var after = parseInt(r.headers.get('Retry-After'), 10);
+        var wait = (after > 0 ? after * 1000 : 20000) * tries;
+        waitNote('The page reader asked to slow down; trying again in ' + Math.round(wait / 1000) + ' seconds…');
+        return new Promise(function (go) { setTimeout(go, wait); }).then(function () { return fetchOnce(url, tries + 1); });
+      }
+      return r.text().catch(function () { return ''; }).then(function (body) {
+        /* the reader answers 422 when the site's name does not exist */
+        if (/could not be resolved/i.test(body)) throw new Error('the site address could not be found; check the link');
+        if (r.status === 429) throw new Error('the page reader refused more requests for now (error 429); search again in a minute');
+        throw new Error('HTTP ' + r.status);
+      });
+    });
+  }
+
+  function remember(url, text) { pageCache.set(url, { at: Date.now(), text: text }); }
 
   function fetchPage(url, attempt) {
     attempt = attempt || 1;
     return fetchOnce(url).then(function (text) {
       var thin = text.length < 10000 && parse(text).length === 0;
       if (thin && attempt < 3) {
+        pageCache.delete(url);                 /* an empty shell is not kept */
         return new Promise(function (go) { setTimeout(go, 1500); })
           .then(function () { return fetchPage(url, attempt + 1); });
       }
+      if (!thin) remember(url, text);
       return text;
     });
   }
@@ -497,11 +532,12 @@
       var want = [];
       for (var k = 2; k <= pages; k++) want.push(job.url.replace(/([?&]page=)1(?=&|$)/, '$1' + k));
 
+      var missed = 0;
       function lane() {
         var u = want.shift();
         if (!u) return Promise.resolve();
         return fetchPage(u).then(function (t) { rows = rows.concat(withTypes(fromPage(t, job.source), t)); },
-                                 function () { /* one page failing leaves the rest */ })
+                                 function () { missed++; /* the rest still count; this one is reported */ })
           .then(lane);
       }
       var lanes = [];
@@ -516,7 +552,9 @@
           out.push(r);
         });
         var note = '';
-        if (total > pages * DIR_PER_PAGE) {
+        if (missed) {
+          note = job.source + ': ' + missed + ' of ' + pages + ' result pages could not be read, so some providers are missing; search again to try them';
+        } else if (total > pages * DIR_PER_PAGE) {
           note = job.source + ': ' + total + ' providers in this area; the first ' + (pages * DIR_PER_PAGE) +
                  ' were read (in the directory\'s own order). A smaller radius reads all of them';
         }
@@ -590,6 +628,8 @@
     if (!n) return true;
     var t = n.replace(/^[#*\->\s]+/, '').trim();      /* markdown headings and bullets */
     if (/click here|online store|learn more|read more|sign up|subscribe|book now|schedule now/i.test(t)) return true;
+    /* a directory's own page title ("Directory - JUVÉDERM®"), not a practice */
+    if (/^(directory|all providers|providers|search results)(\s*[-–|].*)?$/i.test(t)) return true;
     if (/[?!]$/.test(t)) return true;
     return !t || /^!?image\b/i.test(t) ||
            /^(get directions|directions|book|call|website|email|home|menu|location|hours|contact|about|services|our team|find a provider)/i.test(t) ||

@@ -1719,6 +1719,8 @@
       $(id).addEventListener('change', filtersChanged);
     });
     $('findDay').addEventListener('change', showDayDate);
+    /* The page reader's pacing shows in the Find message while searching. */
+    if (window.RP_SITES) window.RP_SITES.onWait = function (t) { if (S.searching) msg(t); };
     if ($('btnFindStop')) $('btnFindStop').addEventListener('click', function () {
       if (!S.searching) return;
       S.stop = true;
