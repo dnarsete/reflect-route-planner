@@ -443,11 +443,17 @@
 
   function waitNote(t) { if (window.RP_SITES && window.RP_SITES.onWait) window.RP_SITES.onWait(t); }
 
+  /* Full speed until the reader says "too many requests"; then paced to
+     READER_PER_MIN a minute for the next PACE_MS. (Measured 15 Dec: about
+     20 directory pages in 23 s with none refused, so short bursts above 20
+     are accepted; only long searches were refused.) */
+  var PACE_MS = 2 * 60 * 1000, pacedUntil = 0;
+
   function readerSlot() {
     if (halted) return Promise.reject(new Error('stopped'));
     var now = Date.now();
     while (started.length && now - started[0] >= 60000) started.shift();
-    if (started.length < READER_PER_MIN) { started.push(now); return Promise.resolve(); }
+    if (now >= pacedUntil || started.length < READER_PER_MIN) { started.push(now); return Promise.resolve(); }
     var wait = 60000 - (now - started[0]) + 50;
     waitNote('Waiting for the page reader (it allows ' + READER_PER_MIN + ' pages a minute) · ' + progressText() + '…');
     return sleep(wait).then(readerSlot);
@@ -464,6 +470,7 @@
     }).then(function (r) {
       if (ctl) inFlight = inFlight.filter(function (c) { return c !== ctl; });
       if (r.ok) return r.text();
+      if (r.status === 429) pacedUntil = Date.now() + PACE_MS;   /* slow down from here on */
       if (r.status === 429 && tries < READER_TRIES) {
         var after = parseInt(r.headers.get('Retry-After'), 10);
         var wait = (after > 0 ? after * 1000 : 20000) * tries;

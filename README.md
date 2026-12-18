@@ -69,12 +69,13 @@ copies there are, so the extras can be deleted in Manage. Nothing is deleted
 automatically.
 
 **Page reader limit.** Web pages are read through Jina Reader, which allows
-20 requests a minute without an API key and answers 429 past that. Reads are
-paced to 18 a minute, a 429 is waited out and tried again, and a page read in
-the last 30 minutes is reused. A directory results page that still cannot be
-read is reported in the Find message instead of being skipped quietly. Large
-searches (25 miles, or along a long way) therefore take longer, a few minutes
-at most.
+20 requests a minute without an API key and answers 429 past that (short
+bursts above 20 were accepted when measured). Pages are read at full speed; once
+the reader answers 429, that page is waited out and tried again, and reading is
+paced to 18 a minute for the next 2 minutes. A page read in the last 30 minutes
+is reused. A directory results page that still cannot be read is reported in the
+Find message instead of being skipped quietly. Only searches that need many
+pages (25 miles, or along a long way) slow down.
 
 **Closed locators.** Links to Evolus (Jeuveau), Restylane and RealSelf are not
 read; the Find message says why.
