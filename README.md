@@ -54,6 +54,23 @@ pages (150 providers); past that the Find message says how many there were and
 that a smaller radius reads all of them. Their addresses are already limited
 to the area, so they are looked up several at a time.
 
+**Ending the day somewhere else.** With "End the day" set to "Somewhere
+else", Find looks along the way: an account counts as near when it is within
+the radius of the straight line from Search around to the ending point, and the
+distance column reads "Mi off route". BOTOX and JUVEDERM are asked at points
+along that line (about 0.8 radius apart, at most 10), Prollenium at points 1.5
+radii apart with a 1.25-radius circle, and Xtresse, saved accounts and big
+website lists are filtered by distance from the line. Changing the ending point
+searches again. With "Back where I started" nothing changes from before.
+
+**Saved copies.** A practice saved more than once (same address, and the same
+name or phone) is listed once, using its fullest copy; the note says how many
+copies there are, so the extras can be deleted in Manage. Nothing is deleted
+automatically.
+
+**Closed locators.** Links to Evolus (Jeuveau), Restylane and RealSelf are not
+read; the Find message says why.
+
 **Specialty of website accounts.** A provider read from a website gets its
 specialty from the directory's own label where there is one (BOTOX and
 JUVEDERM print MEDICAL SPA, DERMATOLOGY or PLASTIC SURGERY above many), and

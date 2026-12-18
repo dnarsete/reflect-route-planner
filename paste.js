@@ -491,7 +491,7 @@
   function fetchDirectory(job) {
     return fetchPage(job.url).then(function (first) {
       var rows = withTypes(fromPage(first, job.source), first);
-      var m = first.match(/(\d[\d,]*)\s*\n*\s*Providers\b/i);
+      var m = first.match(/(\d[\d,]*)\s*\n*\s*Providers?\b/i);   // "1 Provider" is singular
       var total = m ? parseInt(m[1].replace(/,/g, ''), 10) : 0;
       var pages = Math.min(Math.ceil(total / DIR_PER_PAGE), DIR_MAX_PAGES);
       var want = [];
@@ -1013,6 +1013,24 @@
   /* Fetch every listed site, a few at a time. Different hosts, so there
      is no reason to queue them; four lanes keeps it quick without
      leaning on the reader. */
+  /* Provider searches checked in December 2026 that do not let an outside
+     app read them. Reading them only costs time and returns nothing, so
+     they are skipped and the note says why. */
+  var CLOSED = [
+    { host: /(^|\.)(evolus\.com|jeuveau\.com)$/i,
+      why: 'Evolus (Jeuveau) shares its practice search only with its own website, so the app cannot read it' },
+    { host: /(^|\.)restylaneusa\.com$/i,
+      why: 'Galderma (Restylane) does not allow outside use of its specialist search' },
+    { host: /(^|\.)realself\.com$/i,
+      why: 'RealSelf refuses automated page readers' }
+  ];
+  function closedSite(url) {
+    var h = '';
+    try { h = new URL(url).hostname; } catch (e) { return null; }
+    for (var i = 0; i < CLOSED.length; i++) if (CLOSED[i].host.test(h)) return CLOSED[i].why;
+    return null;
+  }
+
   function fetchAll(jobs, onProgress) {
     var sets = [], notes = [], done = 0;
     var queue = jobs.slice();
@@ -1020,6 +1038,13 @@
     function worker() {
       var job = queue.shift();
       if (!job) return Promise.resolve();
+      var shut = closedSite(job.url);
+      if (shut) {
+        notes.push(job.source + ': ' + shut + '. Nothing was read from it');
+        done++;
+        if (onProgress) onProgress(done, jobs.length);
+        return worker();
+      }
       var tpl = job.templated ? templateFor(job.url.split('?')[0]) : null;
       var read = (job.templated && tpl && tpl.paged)
         ? fetchDirectory(job)
@@ -1093,6 +1118,8 @@
   window.RP_SITES = {
     gather: gather,
     templateFor: templateFor,
+    streetKey: streetNum,
+    closedSite: closedSite,
     fetchAll: fetchAll,
     crossReference: crossReference,
     inferSpecialty: inferSpecialty,

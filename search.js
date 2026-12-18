@@ -38,6 +38,70 @@
     return R * 2 * Math.asin(Math.sqrt(h));
   }
 
+  /* ---------------- the way the day runs ----------------
+     S.way = { a: start, b: ending point or null, key }. With "End the day"
+     set to "Somewhere else", accounts are measured from the straight line
+     between the start and the ending point, so the ones on the way count
+     as near; otherwise from the start alone, as before. */
+  function wayFlat(w) { return Math.cos(((w.a.lat + w.b.lat) / 2) * Math.PI / 180); }
+
+  function wayDist(pt) {
+    var w = S.way;
+    if (!w || !w.b) return miles((w && w.a) || S.anchor, pt);
+    var k = wayFlat(w);
+    var bx = (w.b.lng - w.a.lng) * k, by = w.b.lat - w.a.lat;
+    var px = (pt.lng - w.a.lng) * k, py = pt.lat - w.a.lat;
+    var L2 = bx * bx + by * by;
+    var t = L2 ? Math.max(0, Math.min(1, (px * bx + py * by) / L2)) : 0;
+    return miles({ lat: w.a.lat + by * t, lng: w.a.lng + (bx * t) / k }, pt);
+  }
+
+  /* Points along the line, about `step` miles apart, at most `max`. */
+  function wayPoints(step, max) {
+    var w = S.way;
+    if (!w || !w.b) return [w ? w.a : S.anchor];
+    var n = Math.max(1, Math.ceil(miles(w.a, w.b) / step));
+    if (n + 1 > max) n = max - 1;
+    var pts = [];
+    for (var i = 0; i <= n; i++) {
+      var t = i / n;
+      pts.push({ lat: w.a.lat + (w.b.lat - w.a.lat) * t, lng: w.a.lng + (w.b.lng - w.a.lng) * t });
+    }
+    return pts;
+  }
+
+  /* One circle holding the whole way, for the coarse state check. */
+  function wayCircle(radius) {
+    var w = S.way;
+    if (!w || !w.b) return { c: (w && w.a) || S.anchor, r: radius };
+    return { c: { lat: (w.a.lat + w.b.lat) / 2, lng: (w.a.lng + w.b.lng) / 2 }, r: miles(w.a, w.b) / 2 + radius };
+  }
+
+  var WAY_DIR_STEP = 0.8;   /* directory points, in radii apart: covers ~92% of the radius either side */
+  var WAY_MAX_PTS = 10;     /* at most this many search points along one way */
+
+  var endMemo = null;   /* { label, lat, lng } of the last ending point looked up */
+
+  /* After ensureAnchor: decide the way. An ending point that cannot be
+     found leaves the search around the start, and says so. */
+  function ensureWay(a) {
+    var custom = $('findEndMode').value === 'custom';
+    var text = clean($('findEndAddr').value);
+    if (!custom || !text) {
+      S.way = { a: a, b: null, key: a.label };
+      return Promise.resolve(S.way);
+    }
+    var got = (endMemo && endMemo.label === text) ? Promise.resolve(endMemo)
+      : geocodeAnchor(text).then(function (e) { e.label = text; endMemo = e; return e; });
+    return got.then(function (e) {
+      S.way = { a: a, b: e, key: a.label + ' → ' + text };
+      return S.way;
+    }, function () {
+      S.way = { a: a, b: null, key: a.label, endMissed: text };
+      return S.way;
+    });
+  }
+
   /* "Ste" goes in front of a bare suite number ("905" -> "Ste 905"), not
      in front of one that already says what it is ("Ste 100", "Unit A1",
      "#400"), or uploads read "Ste Ste 100". */
@@ -197,6 +261,46 @@
     var iv = h[day];
     if (iv === null) return false;
     return !Array.isArray(iv) || !iv.length;
+  }
+
+  /* Copies of one saved practice: same address (house number, street,
+     suite, ZIP) and the same name or the same phone. "One Facial
+     Aesthetics and Spa" and "One Facial Aesthetics & Spa" at 1300 E Bridge
+     St are one practice; two different names at one address are not. */
+  function savedName(n) {
+    return String(n || '').toLowerCase().replace(/&/g, ' and ')
+      .replace(/\b(llc|pllc|inc|pc|ltd|the)\b/g, ' ').replace(/[^a-z0-9]/g, '');
+  }
+  function savedAddr(c) {
+    var st = window.RP_SITES ? window.RP_SITES.streetKey(c.street || '') : clean(c.street).toLowerCase();
+    var su = String(c.suite || '').toLowerCase().replace(/\b(suite|ste|unit|apt)\b|[#.\s]/g, '');
+    var z = (String(c.zip || '').match(/\d{5}/) || [''])[0];
+    return st && z ? st + '|' + su + '|' + z : '';
+  }
+  function fullness(c) {
+    return ((c.hours && Object.keys(c.hours).length) ? 4 : 0) + (c.phone ? 2 : 0) + ((c.specialty || []).length ? 1 : 0);
+  }
+  function groupSaved(list) {
+    var byAddr = {}, groups = [];
+    list.forEach(function (c) {
+      var ak = savedAddr(c), g = null;
+      if (ak) {
+        var nk = savedName(c.name), ph = String(c.phone || '').replace(/\D/g, '').slice(-10);
+        (byAddr[ak] || []).some(function (x) {
+          if (x.nk === nk || (ph.length === 10 && x.ph.indexOf(ph) >= 0)) { g = x; return true; }
+          return false;
+        });
+        if (!g) { g = { nk: nk, ph: [], list: [] }; (byAddr[ak] = byAddr[ak] || []).push(g); groups.push(g); }
+        if (ph.length === 10) g.ph.push(ph);
+      } else {
+        g = { list: [] }; groups.push(g);
+      }
+      g.list.push(c);
+    });
+    groups.forEach(function (g) {
+      g.rep = g.list.reduce(function (best, c) { return fullness(c) > fullness(best) ? c : best; }, g.list[0]);
+    });
+    return groups;
   }
 
   /* No specialty anywhere: a Specialty filter keeps it, marked. */
@@ -433,7 +537,8 @@
     if (rows.length <= NARROW_FROM) return Promise.resolve({ rows: rows, dropped: 0 });
     var total = rows.length;
     msg('Checking which of ' + total + ' providers are in reach…');
-    return statesInCircle(a, radius).then(function (states) {
+    var circ = wayCircle(radius);            /* the start alone, or the whole way */
+    return statesInCircle(circ.c, circ.r).then(function (states) {
       var keep = rows;
       if (states.length) {
         keep = rows.filter(function (r) {
@@ -451,7 +556,7 @@
         var z = zips[i++];
         msg('Checking ZIP codes near ' + (S.anchor.label || 'the search') + ': ' + i + ' of ' + zips.length + '…');
         return zipPoint(z).then(function (res) {
-          near[z] = !res.pt || miles(a, res.pt) <= radius + 10;   // unknown ZIP: let the address decide
+          near[z] = !res.pt || wayDist(res.pt) <= radius + 10;   // unknown ZIP: let the address decide
           return res.asked ? pause(1100).then(next) : next();
         });
       }
@@ -619,7 +724,7 @@
           var g = (x && x.geo_coordinates) || {};
           var pin = { lat: parseFloat(g.latitude), lng: parseFloat(g.longitude) };
           if (!isFinite(pin.lat) || !isFinite(pin.lng)) return;
-          if (miles(anchorPt, pin) > radius + XT_SLACK) return;
+          if (wayDist(pin) > radius + XT_SLACK) return;
           var ad = xtAddress(x.address);
           var name = clean(x.location_name);
           if (!name) return;
@@ -706,6 +811,7 @@
 
   function runSearch() {
     var btn = $('btnFindSearch');
+    clearTimeout(researchTimer);                         // a search now replaces one waiting to start
     if (S.searching) { S.searchAgain = true; return; }   // finish this one, then search again
     /* the anchor text drives the directories' own search URLs */
     var jobs = window.RP_SITES
@@ -753,18 +859,51 @@
     stopBtn(true);
     msg('Looking up that location…');
 
-    ensureAnchor().then(function (a) {
+    ensureAnchor().then(ensureWay).then(function (way) {
+      var a = way.a;
       if (!a.precise) {
         msg('Matched a wide area — ' + a.label + '. A town or street address gives a tighter cluster.', 'warn');
       }
       var radius = parseFloat($('findRadius').value) || 5;
 
-      var siteWork = jobs.length
-        ? (msg('Reading ' + jobs.length + ' site' + (jobs.length === 1 ? '' : 's') + '…'),
-           window.RP_SITES.fetchAll(jobs, function (d, n) { msg('Read ' + d + ' of ' + n + ' sites…'); }))
+      /* Along the way: a directory (BOTOX, JUVEDERM) searches a circle
+         around one place, so it is asked at points along the line, close
+         enough that the circles cover the line and almost all of the
+         radius either side of it. Plain pages are read once. */
+      var runJobs = jobs, dirPts = null;
+      if (way.b) {
+        dirPts = wayPoints(WAY_DIR_STEP * radius, WAY_MAX_PTS);
+        way.points = dirPts.length;
+        runJobs = [];
+        jobs.forEach(function (j) {
+          var tpl = j.templated && window.RP_SITES.templateFor(j.url.split('?')[0]);
+          if (!tpl) { runJobs.push(j); return; }
+          dirPts.forEach(function (pt, i) {
+            var loc = (i === 0 && a.label !== 'Current location') ? a.label
+              : (i === dirPts.length - 1) ? way.b.label
+              : pt.lat.toFixed(4) + ',' + pt.lng.toFixed(4);
+            runJobs.push({ source: j.source, url: tpl.build({ location: loc, radius: radius }), templated: true });
+          });
+        });
+      }
+
+      var siteWork = runJobs.length
+        ? (msg('Reading ' + runJobs.length + ' site search' + (runJobs.length === 1 ? '' : 'es') + '…'),
+           window.RP_SITES.fetchAll(runJobs, function (d, n) { msg('Read ' + d + ' of ' + n + ' site searches…'); }))
         : Promise.resolve({ sets: [], notes: [] });
 
-      var proWork = wantPro ? fetchProllenium(a, radius) : Promise.resolve(null);
+      var proWork = !wantPro ? Promise.resolve(null)
+        : !way.b ? fetchProllenium(a, radius)
+        : (function () {
+            /* Prollenium takes any radius: circles a little wider than the
+               radius, 1.5 radii apart, cover the line and the full radius. */
+            var pts = wayPoints(1.5 * radius, WAY_MAX_PTS);
+            return Promise.all(pts.map(function (pt) { return fetchProllenium(pt, radius * 1.25); })).then(function (all) {
+              var rows = [], err = null;
+              all.forEach(function (x) { if (x && x.rows) rows = rows.concat(x.rows); else if (x && x.error) err = x.error; });
+              return rows.length ? { source: 'Prollenium directory', rows: rows } : (err ? { error: err } : null);
+            });
+          })();
 
       /* Xtresse: list, filter by the pins, look up the few addresses left.
          If the list cannot be had, the link is read as a page instead. */
@@ -819,16 +958,25 @@
       /* Saved accounts always go into the pool; "My saved accounts" decides
          whether the ones no website found are shown (see inPlay), so
          ticking or unticking it updates the list at once. */
+      /* A practice saved more than once (copies made before duplicates
+         were caught) is listed once, so the route does not visit the same
+         door twice. The fullest copy stands for the group; every copy's id
+         points to it, so a website match on any copy finds it. */
       var savedItem = {};
-      S.all.forEach(function (c) {
-        if (typeof c.lat !== 'number' || typeof c.lng !== 'number') return;
-        var d = miles(S.anchor, c);
-        /* a saved source can hold several names joined with " + " */
-        var item = { row: c, isNew: false, dist: d, sources: String(c.source || 'saved').split(/\s*\+\s*/).filter(Boolean),
-                     conflicts: [], flagged: '', onlySaved: true };
-        if (c.id) savedItem[c.id] = item;
-        out.push(item);
-      });
+      groupSaved(S.all.filter(function (c) { return typeof c.lat === 'number' && typeof c.lng === 'number'; }))
+        .forEach(function (g) {
+          var c = g.rep, srcs = [];
+          g.list.forEach(function (x) {
+            /* a saved source can hold several names joined with " + " */
+            String(x.source || 'saved').split(/\s*\+\s*/).forEach(function (n) {
+              if (n && srcs.indexOf(n) < 0) srcs.push(n);
+            });
+          });
+          var item = { row: c, isNew: false, dist: wayDist(c), sources: srcs,
+                       conflicts: [], flagged: '', onlySaved: true, copies: g.list.length };
+          g.list.forEach(function (x) { if (x.id) savedItem[x.id] = item; });
+          out.push(item);
+        });
 
       if (fetched.sets.length) {
         /* Rows read off websites carry no specialty unless a directory
@@ -900,7 +1048,7 @@
             return;
           }
           out.push({
-            row: m.row, isNew: true, dist: miles(S.anchor, m.row),
+            row: m.row, isNew: true, dist: wayDist(m.row),
             sources: m.sources, conflicts: m.conflicts || [], flagged: m.flagged || ''
           });
         });
@@ -921,8 +1069,32 @@
         S.pool.items.forEach(function (r) { if (r.off) wasOff[rowKey(r)] = true; });
         out.forEach(function (r) { if (wasOff[rowKey(r)]) r.off = true; });
       }
+      /* Say how the area was searched; one line per thing, however many
+         search points said it. */
+      if (S.way.b) {
+        notes.unshift('searched along the way from ' + S.way.a.label + ' to ' + S.way.b.label +
+                      (S.way.points ? ' (' + S.way.points + ' search points for the directories)' : '') +
+                      '; distances are from that line');
+        var capSeen = {};
+        notes = notes.filter(function (n) {
+          var m = n.match(/^(.*?): \d+ providers in this area; the first (\d+) were read/);
+          if (!m) return true;
+          if (capSeen[m[1]]) return false;
+          capSeen[m[1]] = true;
+          return true;
+        }).map(function (n) {
+          return n.replace(/: \d+ providers in this area; the first (\d+) were read/,
+                           ': more than $1 providers near at least one search point; the first $1 there were read');
+        });
+      } else if (S.way.endMissed) {
+        notes.unshift('could not find the ending point "' + S.way.endMissed + '", so the search is around the start only');
+      }
+      notes = notes.filter(function (n, i) { return notes.indexOf(n) === i; });
+
       S.pool = {
         items: out,
+        way: S.way.key,                          // the start, or start → ending point, searched
+        along: !!S.way.b,
         radius: p.radius,                        // how far out the websites were searched
         remote: jobs.length > 0 || !!wantPro || xtJobs.length > 0,   // whether anything came from outside
         notes: notes
@@ -1015,6 +1187,12 @@
 
   function render() {
     var body = $('findBody'), wrap = $('findResults'), empty = $('findEmpty');
+    var miHead = $('findMiHead');
+    if (miHead) {
+      var along = !!(S.pool && S.pool.along);
+      miHead.textContent = along ? 'Mi off route' : 'Mi';
+      miHead.title = along ? 'Miles from the straight line between the start and the ending point' : 'Miles from the start';
+    }
     body.textContent = '';
 
     if (!S.results.length) {
@@ -1080,6 +1258,7 @@
       if (shut) notes.push('Closed on ' + DAY_LONG[dayKey] + 's, left off the route');
       if (r.flagged) notes.push(r.flagged);
       if (specUnknown(r.row)) notes.push('specialty not listed');
+      if (r.copies > 1) notes.push('saved ' + r.copies + ' times; delete the extra copies in Manage');
       (r.conflicts || []).forEach(function (c) { notes.push(c.field + ': "' + c.a + '" vs "' + c.b + '"'); });
       td(notes.join('; '), (notes.length > 1 || shut) ? 'warn-text' : 'muted');
 
@@ -1440,6 +1619,7 @@
       if (x.r.isNew) notes.push('new');
       if (x.r.flagged) notes.push(x.r.flagged);
       if (!(c.specialty || []).length) notes.push('specialty not listed');
+      if (x.r.copies > 1) notes.push('saved ' + x.r.copies + ' times');
       (x.r.conflicts || []).forEach(function (k) { notes.push(k.field + ': "' + k.a + '" vs "' + k.b + '"'); });
       all.push([
         i + 1, c.name || '', x.status, c.street || '', c.suite || '', c.city || '', c.state || '',
@@ -1457,6 +1637,7 @@
     /* ---- sheet 4: what the list was built from ---- */
     var about = [
       ['Searched around', S.anchor ? S.anchor.label : ''],
+      ['Ending point', (S.pool && S.pool.along && S.way && S.way.b) ? S.way.b.label + ' (accounts along the way; miles are from the line between the two)' : 'back where the day started'],
       ['Within', p.radius + ' miles'],
       ['Minimum licence', p.minTier ? TIER[p.minTier] + ' or above' : 'any, including unverified'],
       ['Specialty', p.specs.length ? p.specs.join(', ') : 'any'],
@@ -1509,6 +1690,22 @@
       Array.prototype.slice.call(document.querySelectorAll('#findBody input[type=checkbox]'))
         .forEach(function (b) { if (!b.disabled) b.checked = anyOff; });
       scheduleReplan();
+    });
+
+    /* The ending point changes which accounts are on the way, so with a
+       search on screen it searches again (the route follows). */
+    ['findEndMode', 'findEndAddr'].forEach(function (id) {
+      $(id).addEventListener('change', function () {
+        if (!S.pool) return;
+        var custom = $('findEndMode').value === 'custom';
+        var text = clean($('findEndAddr').value);
+        if (custom && !text) return;                 /* still typing where the day ends */
+        var key = clean($('findAnchor').value) + (custom ? ' → ' + text : '');
+        if (S.pool.way === key || (!custom && !S.pool.along)) return;
+        msg(custom ? 'Searching along the way to the new ending point…' : 'Searching around the start only…');
+        clearTimeout(researchTimer);
+        researchTimer = setTimeout(function () { runSearch(); }, 600);
+      });
     });
 
     /* Route settings re-plan the day straight away. */
