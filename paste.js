@@ -407,30 +407,54 @@
   var READER_PER_MIN = 18, READER_TRIES = 4, CACHE_MS = 30 * 60 * 1000;
   var started = [], pageCache = new Map();
 
+  /* Stop: ends page reading at once, including any wait for the reader's
+     limit, and cancels reads under way. What was read before stays. */
+  var halted = false, inFlight = [], sleepers = [];
+  function halt() {
+    halted = true;
+    inFlight.forEach(function (c) { try { c.abort(); } catch (e) {} });
+    inFlight = [];
+    sleepers.forEach(function (z) { clearTimeout(z.t); z.no(new Error('stopped')); });
+    sleepers = [];
+  }
+  function resume() { halted = false; }
+  function sleep(ms) {
+    if (halted) return Promise.reject(new Error('stopped'));
+    return new Promise(function (go, no) {
+      var z = { no: no };
+      z.t = setTimeout(function () { sleepers = sleepers.filter(function (x) { return x !== z; }); go(); }, ms);
+      sleepers.push(z);
+    });
+  }
+
   function waitNote(t) { if (window.RP_SITES && window.RP_SITES.onWait) window.RP_SITES.onWait(t); }
 
   function readerSlot() {
+    if (halted) return Promise.reject(new Error('stopped'));
     var now = Date.now();
     while (started.length && now - started[0] >= 60000) started.shift();
     if (started.length < READER_PER_MIN) { started.push(now); return Promise.resolve(); }
     var wait = 60000 - (now - started[0]) + 50;
     waitNote('Waiting for the page reader, which allows ' + READER_PER_MIN + ' pages a minute…');
-    return new Promise(function (go) { setTimeout(go, wait); }).then(readerSlot);
+    return sleep(wait).then(readerSlot);
   }
 
   function fetchOnce(url, tries) {
     tries = tries || 1;
     var hit = pageCache.get(url);
     if (hit && Date.now() - hit.at < CACHE_MS) return Promise.resolve(hit.text);
+    var ctl = window.AbortController ? new AbortController() : null;
     return readerSlot().then(function () {
-      return fetch(READER + url, { headers: { 'Accept': 'text/plain' } });
+      if (ctl) inFlight.push(ctl);
+      return fetch(READER + url, { headers: { 'Accept': 'text/plain' }, signal: ctl ? ctl.signal : undefined });
     }).then(function (r) {
+      if (ctl) inFlight = inFlight.filter(function (c) { return c !== ctl; });
       if (r.ok) return r.text();
       if (r.status === 429 && tries < READER_TRIES) {
         var after = parseInt(r.headers.get('Retry-After'), 10);
         var wait = (after > 0 ? after * 1000 : 20000) * tries;
         waitNote('The page reader asked to slow down; trying again in ' + Math.round(wait / 1000) + ' seconds…');
-        return new Promise(function (go) { setTimeout(go, wait); }).then(function () { return fetchOnce(url, tries + 1); });
+        return sleep(wait).then(function () { return fetchOnce(url, tries + 1); });
       }
       return r.text().catch(function () { return ''; }).then(function (body) {
         /* the reader answers 422 when the site's name does not exist */
@@ -449,8 +473,7 @@
       var thin = text.length < 10000 && parse(text).length === 0;
       if (thin && attempt < 3) {
         pageCache.delete(url);                 /* an empty shell is not kept */
-        return new Promise(function (go) { setTimeout(go, 1500); })
-          .then(function () { return fetchPage(url, attempt + 1); });
+        return sleep(1500).then(function () { return fetchPage(url, attempt + 1); });
       }
       if (!thin) remember(url, text);
       return text;
@@ -535,9 +558,9 @@
       var missed = 0;
       function lane() {
         var u = want.shift();
-        if (!u) return Promise.resolve();
+        if (!u || halted) return Promise.resolve();
         return fetchPage(u).then(function (t) { rows = rows.concat(withTypes(fromPage(t, job.source), t)); },
-                                 function () { missed++; /* the rest still count; this one is reported */ })
+                                 function () { if (!halted) missed++; /* the rest still count; this one is reported */ })
           .then(lane);
       }
       var lanes = [];
@@ -1077,7 +1100,7 @@
 
     function worker() {
       var job = queue.shift();
-      if (!job) return Promise.resolve();
+      if (!job || halted) return Promise.resolve();
       var shut = closedSite(job.url);
       if (shut) {
         notes.push(job.source + ': ' + shut + '. Nothing was read from it');
@@ -1094,6 +1117,7 @@
         else notes.push(whyEmpty(res.text, job));
         if (res.note) notes.push(res.note);
       }).catch(function (e) {
+        if (halted) return;                    /* stopped: not a failure of the site */
         notes.push(job.source + ': ' + ((e && e.message) || 'could not be read'));
       }).then(function () {
         done++;
@@ -1163,6 +1187,8 @@
     fetchAll: fetchAll,
     crossReference: crossReference,
     inferSpecialty: inferSpecialty,
+    halt: halt,
+    resume: resume,
     parse: parse,
     looksPerson: looksPerson,
     clean: clean

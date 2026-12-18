@@ -711,7 +711,8 @@
   }
 
   function fetchXtresse(anchorPt, radius) {
-    return fetch(XT_URL, { headers: { 'Accept': 'application/json' } })
+    S.xtAbort = window.AbortController ? new AbortController() : null;
+    return fetch(XT_URL, { headers: { 'Accept': 'application/json' }, signal: S.xtAbort ? S.xtAbort.signal : undefined })
       .then(function (r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
@@ -856,6 +857,7 @@
     btn.disabled = true;
     S.searching = true;
     S.stop = false;
+    if (window.RP_SITES) window.RP_SITES.resume();
     stopBtn(true);
     msg('Looking up that location…');
 
@@ -908,6 +910,7 @@
       /* Xtresse: list, filter by the pins, look up the few addresses left.
          If the list cannot be had, the link is read as a page instead. */
       var xtWork = !xtJobs.length ? Promise.resolve(null) : fetchXtresse(a, radius).then(function (xt) {
+        if (S.stop) return null;                     /* stopped: no fallback reading */
         if (!xt.rows) {
           return window.RP_SITES.fetchAll(xtJobs).then(function (fb) {
             fb.notes.unshift(xt.error + '; the link was read as a web page instead');
@@ -1724,6 +1727,8 @@
     if ($('btnFindStop')) $('btnFindStop').addEventListener('click', function () {
       if (!S.searching) return;
       S.stop = true;
+      if (window.RP_SITES) window.RP_SITES.halt();      /* page reading and its waits end now */
+      if (S.xtAbort) { try { S.xtAbort.abort(); } catch (e) {} }
       msg('Stopping…');
     });
     showDayDate();
