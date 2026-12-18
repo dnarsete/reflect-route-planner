@@ -857,6 +857,8 @@
     btn.disabled = true;
     S.searching = true;
     S.stop = false;
+    S.stopReading = false;
+    S.phase = 'reading';
     if (window.RP_SITES) window.RP_SITES.resume();
     stopBtn(true);
     msg('Looking up that location…');
@@ -912,7 +914,7 @@
       /* Xtresse: list, filter by the pins, look up the few addresses left.
          If the list cannot be had, the link is read as a page instead. */
       var xtWork = !xtJobs.length ? Promise.resolve(null) : fetchXtresse(a, radius).then(function (xt) {
-        if (S.stop) return null;                     /* stopped: no fallback reading */
+        if (S.stop || S.stopReading) return null;    /* stopped: no fallback reading */
         if (!xt.rows) {
           return window.RP_SITES.fetchAll(xtJobs).then(function (fb) {
             fb.notes.unshift(xt.error + '; the link was read as a web page instead');
@@ -931,6 +933,7 @@
       });
 
       return Promise.all([siteWork, proWork, xtWork]).then(function (both) {
+        S.phase = 'locating';
         var out = both[0];
         var pro = both[1];
         var xt = both[2];
@@ -1061,6 +1064,7 @@
                                    ' in other states or ZIP codes out of reach');
         if (unplaced) notes.push(unplaced + ' could not be located and ' + (unplaced === 1 ? 'was' : 'were') + ' left out');
         if (S.stop) notes.push('stopped early: anything not located by then was left out');
+        else if (S.stopReading) notes.push('stopped reading early: the providers read by then are listed; search again to read the rest');
 
       out.sort(function (a, b) {
         if (a.dist == null) return 1;
@@ -1111,6 +1115,7 @@
     }).then(function () {
       btn.disabled = false;
       S.searching = false;
+      S.phase = null;
       stopBtn(false);
       if (S.searchAgain) { S.searchAgain = false; runSearch(); }   // a change came in meanwhile
     });
@@ -1728,8 +1733,18 @@
     if (window.RP_SITES) window.RP_SITES.onWait = function (t) { if (S.searching) msg(t); };
     if ($('btnFindStop')) $('btnFindStop').addEventListener('click', function () {
       if (!S.searching) return;
+      /* First press while reading websites: stop reading, but still place
+         and list what was already read. A second press (or a press while
+         placing) skips the rest. */
+      if (S.phase === 'reading' && !S.stopReading) {
+        S.stopReading = true;
+        if (window.RP_SITES) window.RP_SITES.halt();    /* page reading and its waits end now */
+        if (S.xtAbort) { try { S.xtAbort.abort(); } catch (e) {} }
+        msg('Stopped reading. Placing the providers already read… press Stop again to skip this too.');
+        return;
+      }
       S.stop = true;
-      if (window.RP_SITES) window.RP_SITES.halt();      /* page reading and its waits end now */
+      if (window.RP_SITES) window.RP_SITES.halt();
       if (S.xtAbort) { try { S.xtAbort.abort(); } catch (e) {} }
       msg('Stopping…');
     });

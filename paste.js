@@ -570,11 +570,11 @@
       for (var k = 2; k <= pages; k++) want.push(job.url.replace(/([?&]page=)1(?=&|$)/, '$1' + k));
       prog.planned += want.length;
 
-      var missed = 0;
+      var missed = 0, got = 1;
       function lane() {
         var u = want.shift();
         if (!u || halted) return Promise.resolve();
-        return counted(fetchPage(u)).then(function (t) { rows = rows.concat(withTypes(fromPage(t, job.source), t)); },
+        return counted(fetchPage(u)).then(function (t) { got++; rows = rows.concat(withTypes(fromPage(t, job.source), t)); },
                                  function () { if (!halted) missed++; /* the rest still count; this one is reported */ })
           .then(lane);
       }
@@ -590,7 +590,9 @@
           out.push(r);
         });
         var note = '';
-        if (missed) {
+        if (halted && got < Math.max(pages, 1)) {
+          note = job.source + ': reading stopped after ' + got + ' of ' + pages + ' result pages';
+        } else if (missed) {
           note = job.source + ': ' + missed + ' of ' + pages + ' result pages could not be read, so some providers are missing; search again to try them';
         } else if (total > pages * DIR_PER_PAGE) {
           note = job.source + ': ' + total + ' providers in this area; the first ' + (pages * DIR_PER_PAGE) +
