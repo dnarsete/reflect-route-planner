@@ -304,22 +304,109 @@ async function grab(url: string) {
   } finally { clearTimeout(timer); }
 }
 
+/* ---------------- pages: the app's own page reader ----------------
+
+   POST { "pages": ["https://…", …] }  (max 5)
+   ->   { "pages": [ { url, ok, status, text?, error? } ] }
+
+   Returns the page as plain text laid out the way the outside reader
+   (Jina) does - "Title: …" first, one line per block, phone links kept as
+   "tel:" - so the app reads it with the same parser. No browser here: a
+   list drawn by script comes back without addresses, and the app then
+   falls back to the outside reader. */
+const MAX_PAGES = 5;
+const MAX_DOC = 3_000_000, MAX_TEXT = 1_500_000;
+
+function decode(s: string) {
+  return s
+    .replace(/&nbsp;/gi, " ").replace(/&quot;/gi, '"').replace(/&#0*39;|&#x0*27;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+    .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/&amp;/gi, "&");
+}
+
+const BLOCK = "p|div|li|ul|ol|h[1-6]|tr|td|th|table|section|article|address|header|footer|nav|main|aside|dd|dt|dl|figure|figcaption|blockquote|form|fieldset|option|button|label";
+
+function pageText(doc: string) {
+  const t = doc.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const title = t ? decode(t[1]).replace(/\s+/g, " ").trim() : "";
+  const body = doc
+    .replace(/<head[\s\S]*?<\/head>/i, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<(script|style|noscript|svg|template|iframe)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<a\b[^>]*href=["']tel:([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, tel, inner) => {
+      /* a "Call us" link: write the number out, so it is read like a visible one */
+      const d = String(tel).replace(/\D/g, "").replace(/^1(?=\d{10}$)/, "");
+      const shown = /\d{3}\D{0,3}\d{4}/.test(String(inner).replace(/<[^>]+>/g, ""));
+      const spelled = !shown && d.length === 10 ? ` (${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}` : "";
+      return inner + spelled + " [tel:" + String(tel).replace(/[^\d+]/g, "") + "]";
+    })
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(new RegExp("<\\/?(?:" + BLOCK + ")\\b[^>]*>", "gi"), "\n")
+    .replace(/<[^>]+>/g, " ");
+  const lines = decode(body).split("\n")
+    .map((l) => l.replace(/[ \t\u00a0]+/g, " ").replace(/ ([,.;:])(?=\s|$)/g, "$1").trim());
+  const out: string[] = [];
+  for (const l of lines) {
+    if (!l) { if (out.length && out[out.length - 1] !== "") out.push(""); continue; }
+    out.push(l);
+  }
+  return ("Title: " + title + "\n\n" + out.join("\n").trim()).slice(0, MAX_TEXT);
+}
+
+function privateHost(host: string) {
+  return /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.|\[?::1|\[?f[cd])/i.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host) || !host.includes(".");
+}
+
+async function grabText(url: string) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+  try {
+    const u = new URL(url);
+    if (!/^https?:$/.test(u.protocol) || privateHost(u.hostname.toLowerCase())) {
+      return { url, ok: false, status: 0, error: "address refused" };
+    }
+    const res = await fetch(url, {
+      redirect: "follow",
+      signal: ctl.signal,
+      headers: { "User-Agent": UA, "Accept": "text/html,application/xhtml+xml,text/plain", "Accept-Language": "en-US,en;q=0.9" },
+    });
+    if (!res.ok) return { url, ok: false, status: res.status, error: `HTTP ${res.status}` };
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    if (ct && !/html|text\/plain|xml/.test(ct)) return { url, ok: false, status: res.status, error: "not a web page" };
+    const doc = (await res.text()).slice(0, MAX_DOC);
+    return { url, ok: true, status: res.status, text: pageText(doc) };
+  } catch (e) {
+    return { url, ok: false, status: 0, error: (e as Error).name === "AbortError" ? "timed out" : String(e) };
+  } finally { clearTimeout(timer); }
+}
+
 serve(async (req) => {
   const headers = cors(req);
   if (req.method === "OPTIONS") return new Response("ok", { headers });
   if (req.method !== "POST") return new Response(JSON.stringify({ error: "POST only" }), { status: 405, headers });
 
   let urls: string[] = [];
+  let pages: string[] = [];
   let prollenium: { lat: number; lng: number; radius: number } | null = null;
   try {
     const payload = await req.json();
     urls = (payload?.urls ?? []).filter((u: unknown) => typeof u === "string" && /^https?:\/\//i.test(u));
+    pages = (Array.isArray(payload?.pages) ? payload.pages : [])
+      .filter((u: unknown) => typeof u === "string" && /^https?:\/\//i.test(u)).slice(0, MAX_PAGES);
     const pr = payload?.prollenium;
     if (pr && isFinite(Number(pr.lat)) && isFinite(Number(pr.lng))) {
       prollenium = { lat: Number(pr.lat), lng: Number(pr.lng), radius: Number(pr.radius) || 25 };
     }
   } catch {
     return new Response(JSON.stringify({ error: "bad JSON" }), { status: 400, headers });
+  }
+
+  if (pages.length) {
+    const got = await Promise.all(pages.map((u) => grabText(u)));
+    return new Response(JSON.stringify({ pages: got }), { headers });
   }
 
   if (!urls.length && !prollenium) {

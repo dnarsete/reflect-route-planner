@@ -68,6 +68,37 @@ name, the same phone, or one name inside the other) is listed once, using its fu
 copies there are, so the extras can be deleted in Manage. Nothing is deleted
 automatically.
 
+**How each source is read (fastest first, the next one only if needed).**
+
+| Source | 1st | 2nd | 3rd |
+|---|---|---|---|
+| BOTOX, JUVEDERM | shared memory (a day) | Allē provider search, directly | directory pages through Jina |
+| Other websites | shared memory (a day) | the app's own reader (Supabase function, "pages") | Jina |
+| Map positions | Allē's pin is only a fallback: address in shared memory (180 days) | Census, then OpenStreetMap | the pin, if the address cannot be found |
+
+*Allē.* The BOTOX and JUVEDERM pages get their lists from Allergan's Allē
+provider search, which answers requests from any website (checked December
+2026). The app asks it directly at each search point: up to 100 providers per
+request, with phone, practice type (Dermatology, Med spa, Plastic surgery) and
+opening hours. It asks the radius plus 3 miles, then looks up each address,
+because its pins are mostly right but not always (of 39 checked, half within
+0.05 mi of the Census position, 3 over half a mile, one 2.3 mi). It is not a
+published service for other apps: on an error, no answer in 20 seconds, or an
+answer in an unexpected form, the directory pages are read as before and the
+Find message says so. Up to 1,000 providers per search point.
+
+*Shared memory.* A Supabase table, `shared_cache`, holds public listings only:
+Allē answers and page text (used for a day) and address and ZIP positions (180
+days), so the next rep's search of the same area skips those steps. Set it up
+once by running `supabase/shared_cache.sql` in the Supabase SQL Editor. Without
+the table, everything works as before.
+
+*Own reader.* `fetch-accounts` also answers `{ "pages": [url] }` with the page
+as text, laid out like Jina's. It has no browser, so a list drawn by script
+comes back without addresses and the page goes to Jina; so does a page the site
+refuses to it. The function is redeployed automatically when it changes on
+main, so on the laptop before uploading, pages go to Jina as before.
+
 **Page reader limit.** Web pages are read through Jina Reader, which allows
 20 requests a minute without an API key and answers 429 past that (short
 bursts above 20 were accepted when measured). Pages are read at full speed; once
