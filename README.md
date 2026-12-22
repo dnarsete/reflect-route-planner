@@ -265,8 +265,11 @@ in the Supabase SQL Editor:
       to authenticated
       using (owner_id = auth.uid());
 
-Uploading hours for accounts already saved updates them, which needs an
-update policy. If the upload says Supabase did not allow it, run:
+Uploading hours for accounts already saved updates them, and so does a search
+that finds a saved account on a directory: what the saved account lacks is
+filled in (opening hours when none are saved, a phone, and a specialty when
+none was saved), never anything it already has. Both need an update policy.
+If the upload or the Find message says Supabase did not allow it, run:
 
     create policy "Owners can update their candidates"
       on public.candidates for update

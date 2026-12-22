@@ -192,7 +192,10 @@
            name rule, uploads without a Specialty column) get one from the
            name for filtering here. The saved record is not changed. */
         S.all.forEach(function (c) {
-          if ((!c.specialty || !c.specialty.length) && window.RP_SITES) c.specialty = window.RP_SITES.inferSpecialty(c.name);
+          if ((!c.specialty || !c.specialty.length) && window.RP_SITES) {
+            c.specialty = window.RP_SITES.inferSpecialty(c.name);
+            c._specGuess = true;                 /* from the name only: a directory's own label may replace it */
+          }
         });
         $('savedCount').textContent = '(' + S.all.length + ')';
         renderSaved();
@@ -882,6 +885,38 @@
     if (b) b.classList.toggle('hide', !on);
   }
 
+  /* A saved account found again on a website keeps what it has; only what
+     it lacks is filled in from the website: opening hours (none saved),
+     phone, and specialty when none was saved (a guess from the name gives
+     way to a directory's own label). Changed in memory at once, so the
+     list and the route use it, and saved to the account. */
+  function hasHours(h) { return !!(h && typeof h === 'object' && Object.keys(h).length); }
+  function fillBlanks(saved, web) {
+    if (!saved || !web || !saved.id) return null;
+    var patch = null;
+    function set(k, v) { (patch = patch || {})[k] = v; saved[k] = v; }
+    if (!hasHours(saved.hours) && hasHours(web.hours)) set('hours', web.hours);
+    if (!String(saved.phone || '').replace(/\D/g, '') && String(web.phone || '').replace(/\D/g, '').length >= 10) set('phone', web.phone);
+    var webSpec = (!web._specGuess && web.specialty && web.specialty.length) ? web.specialty.slice() : null;
+    if (webSpec && (!saved.specialty || !saved.specialty.length || saved._specGuess)) { set('specialty', webSpec); delete saved._specGuess; }
+    return patch;
+  }
+  function saveFills(fills) {
+    var refused = 0;
+    fills.reduce(function (pr, f) {
+      return pr.then(function () {
+        return Promise.resolve(db().from('candidates').update(f.patch).eq('id', f.id).select('id')).then(function (res) {
+          if (!res || res.error || !res.data || !res.data.length) refused++;
+        }, function () { refused++; });
+      });
+    }, Promise.resolve()).then(function () {
+      if (!refused) return;
+      var el = $('findMsg');
+      if (el) el.textContent += ' · Supabase did not allow saving the filled-in details for ' + refused +
+        ' (the candidates table needs an update policy; see the README); they are used for this search only';
+    });
+  }
+
   function runSearch() {
     var btn = $('btnFindSearch');
     clearTimeout(researchTimer);                         // a search now replaces one waiting to start
@@ -1078,7 +1113,7 @@
            "not listed": shown and marked, not hidden (see passes). */
         fetched.sets.forEach(function (set) {
           set.rows.forEach(function (r) {
-            if (!r.specialty || !r.specialty.length) r.specialty = window.RP_SITES.inferSpecialty(r.name);
+            if (!r.specialty || !r.specialty.length) { r.specialty = window.RP_SITES.inferSpecialty(r.name); r._specGuess = true; }
           });
         });
         /* Always compared with the saved list, ticked or not: a practice
@@ -1123,7 +1158,7 @@
         /* A website row with no map position cannot be measured, so it
            cannot be said to be near. It is left out (and counted), never
            listed as if it were in reach or sent to the route. */
-        var unplaced = 0;
+        var unplaced = 0, fills = [];
         (stage.merged || []).forEach(function (m) {
           if (m.match) {
             /* Already saved: the saved copy is listed (never a second, new
@@ -1133,6 +1168,8 @@
             if (item) {
               item.onlySaved = false;
               m.sources.forEach(function (src) { if (item.sources.indexOf(src) < 0) item.sources.push(src); });
+              var patch = fillBlanks(item.row, m.row);
+              if (patch) fills.push({ id: item.row.id, patch: patch });
             }
             return;
           }
@@ -1148,6 +1185,12 @@
         if (outOfReach) notes.push(outOfReach + ' website provider' + (outOfReach === 1 ? ' was' : 's were') +
                                    ' in other states or ZIP codes out of reach');
         if (unplaced) notes.push(unplaced + ' could not be located and ' + (unplaced === 1 ? 'was' : 'were') + ' left out');
+        if (fills.length) {
+          var nh = fills.filter(function (f) { return f.patch.hours; }).length;
+          notes.push(fills.length + ' saved account' + (fills.length === 1 ? '' : 's') + ' filled in from the directories' +
+                     (nh ? ' (' + nh + ' with opening hours)' : ''));
+          saveFills(fills);
+        }
         if (S.stop) notes.push('stopped early: anything not located by then was left out');
         else if (S.stopReading) notes.push('stopped reading early: the providers read by then are listed; search again to read the rest');
 
