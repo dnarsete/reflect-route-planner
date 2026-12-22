@@ -216,7 +216,15 @@
        so a shared phone in two different ZIP codes is two businesses. */
     if (ka.phone && ka.phone === kb.phone && !(a.zip && b.zip && a.zip !== b.zip)) return 'phone';
     if (ka.addr !== '||' && ka.addr === kb.addr) return 'address';
-    if (normName(a.name) && ka.name === kb.name) return 'name';
+    /* The same name is the same practice only at the same place: a chain
+       (LaserAway, Ideal Image) has many locations under one name. So the
+       ZIPs must not differ, and where both have a street, the house numbers
+       must match. */
+    if (normName(a.name) && ka.name === kb.name) {
+      var na = streetNum(a.street), nb = streetNum(b.street);
+      var zipsDiffer = a.zip && b.zip && String(a.zip).slice(0, 5) !== String(b.zip).slice(0, 5);
+      if (!zipsDiffer && (!na || !nb || na === nb)) return 'name';
+    }
     /* "425 South Cherry street Ste 160" and "425 S Cherry St Suite 160":
        same number and ZIP, and the same practice by name */
     if (streetNum(a.street) && ka.addrNoSuite === kb.addrNoSuite &&
@@ -279,6 +287,11 @@
             if (have.indexOf(t) < 0) have.push(t);
           });
           conflictsBetween(hit.entry.row, r).forEach(function (c) {
+            /* the same practice turns up at several search points: note each difference once */
+            var seen = hit.entry.conflicts.some(function (x) {
+              return x.field === c.field && x.a.toLowerCase() === c.a.toLowerCase() && x.b.toLowerCase() === c.b.toLowerCase();
+            });
+            if (seen) return;
             c.sourceA = hit.entry.sources[0]; c.sourceB = set.source;
             hit.entry.conflicts.push(c);
           });
@@ -392,6 +405,79 @@
      It does not execute a site's own scripts, so pages that draw their
      listings after load (botoxcosmetic's /search and /browse) still come
      back empty. Their individual provider pages read perfectly. */
+  /* ---------------- shared memory (Supabase) ----------------
+
+     What one rep's search reads, the next rep's search can reuse: a
+     directory's answer for an area, a page's text, an address's map
+     position. Kept in the shared_cache table (supabase/shared_cache.sql),
+     one row per key, each with the time it was saved; a row older than
+     its kind allows is ignored and read again. Only public listings go
+     in, never anyone's saved accounts.
+
+     Optional by design: with no table, no sign-in or a slow database the
+     search goes on exactly as before, and a missing table is not asked
+     for again until the page is reloaded. */
+  var SHARED_TABLE = 'shared_cache', SHARED_WAIT_MS = 4000, SHARED_CHUNK = 100;
+  var SHARED_MAX_CHARS = 400000;                   /* a bigger page is not worth storing */
+  var DAY_MS = 24 * 60 * 60 * 1000;
+  var sharedOff = false;
+
+  function sharedDb() {
+    if (sharedOff) return null;
+    var db = window.RP_DB;
+    var signedIn = window.RP_AUTH && window.RP_AUTH.user;
+    return (db && signedIn) ? db : null;
+  }
+  function sharedMissing(err) {
+    var t = String((err && (err.code + ' ' + err.message)) || '');
+    return /42P01|PGRST205|PGRST106|does not exist|could not find the table|schema cache/i.test(t);
+  }
+  function withTimeout(p, ms, fallback) {
+    return new Promise(function (go) {
+      var done = false;
+      var t = setTimeout(function () { if (!done) { done = true; go(fallback); } }, ms);
+      p.then(function (v) { if (!done) { done = true; clearTimeout(t); go(v); } },
+             function () { if (!done) { done = true; clearTimeout(t); go(fallback); } });
+    });
+  }
+
+  /* keys -> { key: value } for rows saved within maxAgeMs; {} on any trouble */
+  function sharedGet(keys, maxAgeMs) {
+    var db = sharedDb();
+    keys = (keys || []).filter(Boolean);
+    if (!db || !keys.length) return Promise.resolve({});
+    var since = new Date(Date.now() - maxAgeMs).toISOString();
+    var chunks = [];
+    for (var i = 0; i < keys.length; i += SHARED_CHUNK) chunks.push(keys.slice(i, i + SHARED_CHUNK));
+    var out = {};
+    return withTimeout(Promise.all(chunks.map(function (ch) {
+      return new Promise(function (go) {
+        go(db.from(SHARED_TABLE).select('key,value').in('key', ch).gte('saved_at', since));   /* a throw becomes a rejection */
+      }).then(function (res) {
+        if (res && res.error) { if (sharedMissing(res.error)) sharedOff = true; return; }
+        ((res && res.data) || []).forEach(function (r) { out[r.key] = r.value; });
+      });
+    })).then(function () { return out; }), SHARED_WAIT_MS, out);
+  }
+
+  /* fire and forget: a failed save only means the next search reads again */
+  function sharedPut(items) {
+    var db = sharedDb();
+    items = (items || []).filter(function (x) { return x && x.key && x.value != null; });
+    if (!db || !items.length) return;
+    var now = new Date().toISOString();
+    for (var i = 0; i < items.length; i += SHARED_CHUNK) {
+      var ch = items.slice(i, i + SHARED_CHUNK).map(function (x) {
+        return { key: x.key, value: x.value, saved_at: now };
+      });
+      try {
+        Promise.resolve(db.from(SHARED_TABLE).upsert(ch, { onConflict: 'key' }))
+          .then(function (res) { if (res && res.error && sharedMissing(res.error)) sharedOff = true; },
+                function () {});
+      } catch (e) { /* the search does not depend on this */ }
+    }
+  }
+
   var READER = 'https://r.jina.ai/';
 
   /* Directory pages stream their listings in after loading, so the reader
@@ -423,6 +509,7 @@
      directory's page count is known once its first page is read. */
   var prog = { planned: 0, done: 0 };
   function progressText() {
+    if (!prog.planned) return '';                 /* nothing read as pages (Allē, shared memory) */
     var left = Math.max(0, prog.planned - prog.done);
     var mins = Math.ceil(left / READER_PER_MIN);
     return 'read ' + prog.done + ' of about ' + prog.planned + (prog.planned === 1 ? ' page' : ' pages') +
@@ -488,16 +575,82 @@
 
   function remember(url, text) { pageCache.set(url, { at: Date.now(), text: text }); }
 
-  function fetchPage(url, attempt) {
+  /* A page read in the last day by anyone (shared memory) is used as it
+     is; one read here in the last half hour is too (pageCache). */
+  var PAGE_KEEP_MS = DAY_MS;
+  function sharedPage(url) {
+    var hit = pageCache.get(url);
+    if (hit && Date.now() - hit.at < CACHE_MS) return Promise.resolve(hit.text);
+    return sharedGet(['page|' + url], PAGE_KEEP_MS).then(function (got) {
+      var t = got['page|' + url];
+      if (typeof t !== 'string' || !t) return null;
+      remember(url, t);
+      return t;
+    });
+  }
+  function keepPage(url, text) {
+    remember(url, text);
+    if (text.length <= SHARED_MAX_CHARS) sharedPut([{ key: 'page|' + url, value: text }]);
+  }
+
+  function fetchPage(url, attempt, checked) {
     attempt = attempt || 1;
-    return fetchOnce(url).then(function (text) {
-      var thin = text.length < 10000 && parse(text).length === 0;
-      if (thin && attempt < 3) {
-        pageCache.delete(url);                 /* an empty shell is not kept */
-        return sleep(1500).then(function () { return fetchPage(url, attempt + 1); });
-      }
-      if (!thin) remember(url, text);
-      return text;
+    var first = (attempt === 1 && !checked) ? sharedPage(url) : Promise.resolve(null);
+    return first.then(function (kept) {
+      if (kept) return kept;
+      return fetchOnce(url).then(function (text) {
+        var thin = text.length < 10000 && parse(text).length === 0;
+        if (thin && attempt < 3) {
+          pageCache.delete(url);                 /* an empty shell is not kept */
+          return sleep(1500).then(function () { return fetchPage(url, attempt + 1); });
+        }
+        if (!thin) keepPage(url, text);
+        return text;
+      });
+    });
+  }
+
+  /* ---------------- your own page reader (Supabase) ----------------
+
+     A plain page - one whose list is in the page itself - is fetched by
+     the app's own Supabase function ("pages" in fetch-accounts), which
+     does not share the outside reader's 20-a-minute limit. If it cannot
+     help, the outside reader takes over: the function is not there yet
+     (it is updated when the code is uploaded), the site refuses it, or
+     the page it gets has no provider addresses (a list drawn by script). */
+  var ownReaderOff = false;
+
+  function ownReader(url) {
+    var cfg = window.RP_CONFIG || {};
+    if (ownReaderOff || !cfg.FETCH_FN || halted) return Promise.resolve(null);
+    var ctl = window.AbortController ? new AbortController() : null;
+    if (ctl) inFlight.push(ctl);
+    return withTimeout(fetch(cfg.FETCH_FN, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'apikey': cfg.SUPABASE_KEY,
+                 'Authorization': 'Bearer ' + cfg.SUPABASE_KEY },
+      body: JSON.stringify({ pages: [url] }),
+      signal: ctl ? ctl.signal : undefined
+    }).then(function (r) {
+      return r.json().catch(function () { return null; }).then(function (d) {
+        var hit = d && Array.isArray(d.pages) ? d.pages[0] : null;
+        if (!hit) { ownReaderOff = true; return null; }      /* an older function: no "pages" yet */
+        return (hit.ok && typeof hit.text === 'string') ? hit.text : null;
+      });
+    }), 30000, null).then(function (t) {
+      if (ctl) inFlight = inFlight.filter(function (c) { return c !== ctl; });
+      return t;
+    });
+  }
+
+  /* shared memory -> own reader -> outside reader */
+  function fetchPlain(url) {
+    return sharedPage(url).then(function (kept) {
+      if (kept) return kept;
+      return ownReader(url).then(function (text) {
+        if (text && parse(text).length) { keepPage(url, text); return text; }
+        return fetchPage(url, 1, true);              /* memory already checked */
+      });
     });
   }
 
@@ -522,6 +675,7 @@
       start: 'https://www.botoxcosmetic.com/search',   // filled in when this label is picked
       searchPaths: ['', '/', '/search'],
       paged: true,
+      alle: 'botox',                                   // its brand in Allē's provider search
       build: function (p) {
         return 'https://www.botoxcosmetic.com/search?location=' +
                encodeURIComponent(p.location) + '&distance=' + dirMiles(p.radius) + '-miles&page=1&sm=ALLE';
@@ -533,6 +687,7 @@
       start: 'https://discover.juvederm.com/search',
       searchPaths: ['', '/', '/search', '/find-a-specialist'],
       paged: true,
+      alle: 'juvederm',
       build: function (p) {
         return 'https://discover.juvederm.com/search?location=' +
                encodeURIComponent(p.location) + '&sort=relevance&distance=' + dirMiles(p.radius) + '-miles&page=1';
@@ -566,8 +721,165 @@
     return rows;
   }
 
-  /* page 1 says how many there are; the rest are read four at a time */
+  /* ---------------- Allē: BOTOX Cosmetic and JUVÉDERM directly ----------------
+
+     Both directory pages get their lists from Allergan's Allē provider
+     search (api.alle.com), which answers requests from any website,
+     checked 19-22 Dec 2026. Asking it directly skips the page reader:
+     up to 100 providers per request (about half a second each), with
+     phone, practice type, opening hours and a map position. Same query
+     and brand filters the two pages use (counts matched them within a
+     few: 108 vs 110 BOTOX at 5 mi of 80210; 272 vs 273 JUVEDERM at 25).
+
+     Its map positions mostly match the address (half within 0.05 mi of
+     the Census position, 3 of 39 more than half a mile off, one 2.3 mi),
+     so they are treated like Xtresse's pins: the area is asked with
+     ALLE_SLACK miles to spare, each address is then looked up, and the
+     pin is used only when the address cannot be found.
+
+     Not a published service for other apps: if it errors, does not
+     answer or answers in a shape not expected, the directory pages are
+     read through the page reader instead, as before. */
+  var ALLE_URL = 'https://api.alle.com/graphql';
+  var ALLE_PER = 100, ALLE_MAX = 1000, ALLE_SLACK = 3, ALLE_LANES = 4, ALLE_WAIT_MS = 20000;
+  var ALLE_KEEP_MS = DAY_MS;
+  var ALLE_TYPES = { DERMATOLOGY: 'Dermatology', MEDICAL_SPA: 'Med spa', PLASTIC_SURGERY: 'Plastic surgery' };
+  var ALLE_DAYS = { MONDAY: 'mon', TUESDAY: 'tue', WEDNESDAY: 'wed', THURSDAY: 'thu',
+                    FRIDAY: 'fri', SATURDAY: 'sat', SUNDAY: 'sun' };
+  var ALLE_Q = 'query RouteProviders($limit: Int!, $offset: Int!, $searchInput: ProviderSearchInput!) {' +
+    ' providerSearch(limit: $limit, offset: $offset, searchInput: $searchInput) {' +
+    ' offsetPageInfo { totalResults }' +
+    ' edges { node { displayName practiceType phoneNumber' +
+    ' address { address1 address2 city state zipcode }' +
+    ' geoLocation { latitude longitude }' +
+    ' businessHours { day open close closed } } } } }';
+
+  /* "11:00AM"-"7:00PM" per day; closed is []; a day with no times is left out */
+  function alleHours(list) {
+    var h = {};
+    (list || []).forEach(function (d) {
+      var k = d && ALLE_DAYS[String(d.day || '').toUpperCase()];
+      if (!k) return;
+      if (d.closed) { h[k] = []; return; }
+      var a = clockMin(String(d.open || ''), false), b = clockMin(String(d.close || ''), true, a);
+      if (a == null || b == null || b <= a) return;
+      h[k] = [[hm(a), hm(b)]];
+    });
+    return h;
+  }
+
+  function alleRow(n) {
+    var ad = (n && n.address) || {}, g = (n && n.geoLocation) || {};
+    var suite = clean(ad.address2).replace(/^(?:ste|suite|unit|#)\.?\s*#?\s*/i, '');
+    var pin = { lat: parseFloat(g.latitude), lng: parseFloat(g.longitude) };
+    var row = {
+      name: clean(n.displayName), street: clean(ad.address1), suite: suite,
+      city: clean(ad.city), state: stateCode(ad.state) || clean(ad.state).toUpperCase().slice(0, 2),
+      zip: String(ad.zipcode || '').replace(/\D/g, '').slice(0, 5),
+      phone: digits(n.phoneNumber) || String(n.phoneNumber || '').replace(/\D/g, '').slice(-10),
+      hours: alleHours(n.businessHours),
+      lat: null, lng: null
+    };
+    var t = ALLE_TYPES[String(n.practiceType || '').toUpperCase()];
+    if (t) row.specialty = [t];
+    if (isFinite(pin.lat) && isFinite(pin.lng)) row._pin = pin;
+    return row;
+  }
+
+  function alleAsk(brand, pt, miles, offset) {
+    if (halted) return Promise.reject(new Error('stopped'));
+    var ctl = window.AbortController ? new AbortController() : null;
+    if (ctl) inFlight.push(ctl);
+    var body = { query: ALLE_Q, variables: { limit: ALLE_PER, offset: offset, searchInput: { filters: {
+      proximity: { geoPoint: { latitude: pt.lat, longitude: pt.lng }, radiusInMiles: miles },
+      profile: { brandNames: [brand] } } } } };
+    var ask = fetch(ALLE_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify(body), signal: ctl ? ctl.signal : undefined })
+      .then(function (r) {
+        if (!r.ok) throw new Error('error ' + r.status);
+        return r.json();
+      })
+      .then(function (j) {
+        if (j && j.errors && j.errors.length) throw new Error('it answered with an error');
+        var p = j && j.data && j.data.providerSearch;
+        var total = p && p.offsetPageInfo && p.offsetPageInfo.totalResults;
+        if (!p || !Array.isArray(p.edges) || typeof total !== 'number') throw new Error('its answer was not in the expected form');
+        return { total: total, nodes: p.edges.map(function (e) { return e && e.node; }).filter(Boolean) };
+      });
+    var timer = new Promise(function (go, no) {
+      setTimeout(function () { no(new Error('it did not answer in time')); }, ALLE_WAIT_MS);
+    });
+    return Promise.race([ask, timer]).then(function (v) {
+      if (ctl) inFlight = inFlight.filter(function (c) { return c !== ctl; });
+      return v;
+    }, function (e) {
+      if (ctl) { inFlight = inFlight.filter(function (c) { return c !== ctl; }); try { ctl.abort(); } catch (x) {} }
+      throw (halted ? new Error('stopped') : e);
+    });
+  }
+
+  /* One search point: shared memory, else every provider Allē has there
+     (up to ALLE_MAX), four requests at a time. */
+  function fetchAlle(job, brand) {
+    var miles = Math.round(((job.radius || 5) + ALLE_SLACK) * 10) / 10;
+    var key = 'alle|' + brand + '|' + job.pt.lat.toFixed(3) + '|' + job.pt.lng.toFixed(3) + '|' + miles;
+    return sharedGet([key], ALLE_KEEP_MS).then(function (got) {
+      var kept = got[key];
+      if (kept && Array.isArray(kept.nodes) && typeof kept.total === 'number') return { total: kept.total, nodes: kept.nodes, kept: true };
+      waitNote('Asking ' + job.source + ' (Allē) for providers…');
+      return alleAsk(brand, job.pt, miles, 0).then(function (first) {
+        var nodes = first.nodes.slice(), offs = [];
+        for (var o = ALLE_PER; o < Math.min(first.total, ALLE_MAX); o += ALLE_PER) offs.push(o);
+        function lane() {
+          var o = offs.shift();
+          if (o == null) return Promise.resolve();
+          return alleAsk(brand, job.pt, miles, o).then(function (p) { nodes = nodes.concat(p.nodes); }).then(lane);
+        }
+        var lanes = [];
+        for (var L = 0; L < Math.min(ALLE_LANES, offs.length); L++) lanes.push(lane());
+        return Promise.all(lanes).then(function () {
+          sharedPut([{ key: key, value: { total: first.total, nodes: nodes } }]);
+          return { total: first.total, nodes: nodes };
+        });
+      });
+    }).then(function (res) {
+      var seen = {}, rows = [];
+      res.nodes.forEach(function (n) {
+        var r = alleRow(n);
+        if (!r.name) return;
+        var k = (r.name + '|' + r.street + '|' + r.suite + '|' + r.zip).toLowerCase();
+        if (seen[k]) return;
+        seen[k] = 1;
+        r._quick = true;               /* already limited to the area; addresses looked up several at once */
+        r._pinQ = 'alle_pin';
+        rows.push(r);
+      });
+      var note = res.total > ALLE_MAX
+        ? job.source + ': ' + res.total + ' providers near this point; the first ' + ALLE_MAX + ' were read. A smaller radius reads all of them'
+        : '';
+      return { rows: rows, total: res.total, text: '', note: note, via: res.kept ? 'shared' : 'alle' };
+    });
+  }
+
+  /* Allē first when the search point is known; the pages if it fails */
   function fetchDirectory(job) {
+    var tpl = templateFor(job.url.split('?')[0]);
+    if (!tpl || !tpl.alle || !job.pt || !isFinite(job.pt.lat) || !isFinite(job.pt.lng)) return fetchDirectoryPages(job);
+    return fetchAlle(job, tpl.alle).catch(function (e) {
+      if (halted) throw e;
+      return fetchDirectoryPages(job).then(function (res) {
+        var why = job.source + ': Allē did not give the list (' + ((e && e.message) || 'no answer') +
+                  '), so the directory pages were read instead';
+        res.note = res.note ? why + '; ' + res.note : why;
+        res.fellBack = true;
+        return res;
+      });
+    });
+  }
+
+  /* page 1 says how many there are; the rest are read four at a time */
+  function fetchDirectoryPages(job) {
+    prog.planned += 1;
     return counted(fetchPage(job.url)).then(function (first) {
       var rows = withTypes(fromPage(first, job.source), first);
       var m = first.match(/(\d[\d,]*)\s*\n*\s*Providers?\b/i);   // "1 Provider" is singular
@@ -1122,9 +1434,12 @@
   }
 
   function fetchAll(jobs, onProgress) {
-    var sets = [], notes = [], done = 0;
+    var sets = [], notes = [], done = 0, via = {};
     var queue = jobs.slice();
-    prog.planned += jobs.filter(function (j) { return !closedSite(j.url); }).length;
+    /* pages known up front: one per plain site; a directory adds its own
+       only if it has to be read as pages (see fetchDirectoryPages) */
+    function pagedDir(j) { var t = j.templated ? templateFor(j.url.split('?')[0]) : null; return !!(t && t.paged); }
+    prog.planned += jobs.filter(function (j) { return !closedSite(j.url) && !pagedDir(j); }).length;
 
     function worker() {
       var job = queue.shift();
@@ -1136,13 +1451,18 @@
         if (onProgress) onProgress(done, jobs.length);
         return worker();
       }
-      var tpl = job.templated ? templateFor(job.url.split('?')[0]) : null;
-      var read = (job.templated && tpl && tpl.paged)
+      var read = pagedDir(job)
         ? fetchDirectory(job)
-        : counted(fetchPage(job.url)).then(function (text) { return { rows: fromPage(text, job.source), text: text }; });
+        : counted(fetchPlain(job.url)).then(function (text) { return { rows: fromPage(text, job.source), text: text }; });
       return read.then(function (res) {
+        if (res.via) via[res.via] = (via[res.via] || 0) + 1;
+        if (res.fellBack) via.fellBack = (via.fellBack || 0) + 1;
         if (res.rows.length) sets.push({ source: job.source, rows: res.rows });
-        else { var why = whyEmpty(res.text, job); if (why) notes.push(why); }
+        else {
+          /* Allē's own answer of 0 providers: none there, nothing to report */
+          var why = (res.via && res.total === 0) ? null : whyEmpty(res.text, job);
+          if (why) notes.push(why);
+        }
         if (res.note) notes.push(res.note);
       }).catch(function (e) {
         if (halted) return;                    /* stopped: not a failure of the site */
@@ -1156,7 +1476,7 @@
 
     var lanes = [];
     for (var L = 0; L < Math.min(4, jobs.length); L++) lanes.push(worker());
-    return Promise.all(lanes).then(function () { return { sets: sets, notes: notes }; });
+    return Promise.all(lanes).then(function () { return { sets: sets, notes: notes, via: via }; });
   }
 
   /* ---------------- where to look: remembered ---------------- */
@@ -1218,6 +1538,7 @@
     halt: halt,
     resume: resume,
     progress: progressText,
+    shared: { get: sharedGet, put: sharedPut, off: function () { return sharedOff; } },
     parse: parse,
     looksPerson: looksPerson,
     clean: clean

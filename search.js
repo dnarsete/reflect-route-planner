@@ -192,7 +192,10 @@
            name rule, uploads without a Specialty column) get one from the
            name for filtering here. The saved record is not changed. */
         S.all.forEach(function (c) {
-          if ((!c.specialty || !c.specialty.length) && window.RP_SITES) c.specialty = window.RP_SITES.inferSpecialty(c.name);
+          if ((!c.specialty || !c.specialty.length) && window.RP_SITES) {
+            c.specialty = window.RP_SITES.inferSpecialty(c.name);
+            c._specGuess = true;                 /* from the name only: a directory's own label may replace it */
+          }
         });
         $('savedCount').textContent = '(' + S.all.length + ')';
         renderSaved();
@@ -470,6 +473,47 @@
   var zipMemo = memo('rp_geo_zip_v1');     // ZIP -> {lat,lng} or null
   var revMemo = memo('rp_geo_state_v1');   // rounded point -> state code or ''
 
+  /* Positions found by anyone are shared too (RP_SITES.shared, the
+     shared_cache table): an address or ZIP another rep's search looked up
+     is not looked up again. Read before a batch of lookups; new finds are
+     saved in one go a moment later. Misses are never shared. */
+  var GEO_KEEP_MS = 180 * 24 * 60 * 60 * 1000;
+  var geoQueue = [], geoTimer = null;
+  function sharedApi() { return window.RP_SITES && window.RP_SITES.shared; }
+  function shareLater(key, value) {
+    if (!sharedApi()) return;
+    geoQueue.push({ key: key, value: value });
+    clearTimeout(geoTimer);
+    geoTimer = setTimeout(function () {
+      var batch = geoQueue; geoQueue = [];
+      var api = sharedApi();
+      if (api && batch.length) api.put(batch);
+    }, 1500);
+  }
+  function rememberAddr(k, hit) { addrMemo.set(k, hit); shareLater('geo|' + k, hit); }
+  function goodPt(v) { return v && typeof v.lat === 'number' && typeof v.lng === 'number' && isFinite(v.lat) && isFinite(v.lng); }
+
+  function prefetchAddrs(rows) {
+    var api = sharedApi(), ks = [];
+    if (!api) return Promise.resolve();
+    rows.forEach(function (r) {
+      var q = addrQuery(r), k = q.toLowerCase();
+      if (q && !addrMemo.has(k) && ks.indexOf(k) < 0) ks.push(k);
+    });
+    if (!ks.length) return Promise.resolve();
+    return api.get(ks.map(function (k) { return 'geo|' + k; }), GEO_KEEP_MS).then(function (got) {
+      Object.keys(got).forEach(function (key) { if (goodPt(got[key])) addrMemo.set(key.slice(4), got[key]); });
+    });
+  }
+  function prefetchZips(zips) {
+    var api = sharedApi();
+    var ks = zips.filter(function (z) { return z && !zipMemo.has(z); });
+    if (!api || !ks.length) return Promise.resolve();
+    return api.get(ks.map(function (z) { return 'zip|' + z; }), GEO_KEEP_MS).then(function (got) {
+      Object.keys(got).forEach(function (key) { if (goodPt(got[key])) zipMemo.set(key.slice(4), got[key]); });
+    });
+  }
+
   var STATE_NAMES = {
     AL: 'Alabama', AK: 'Alaska', AZ: 'Arizona', AR: 'Arkansas', CA: 'California', CO: 'Colorado',
     CT: 'Connecticut', DE: 'Delaware', DC: 'District of Columbia', FL: 'Florida', GA: 'Georgia',
@@ -542,6 +586,7 @@
       .then(function (j) {
         var pt = (j && j.length) ? { lat: parseFloat(j[0].lat), lng: parseFloat(j[0].lon) } : null;
         zipMemo.set(zip, pt);
+        if (goodPt(pt)) shareLater('zip|' + zip, pt);
         return { pt: pt, asked: true };
       })
       .catch(function () { return { pt: null, asked: true }; });
@@ -577,6 +622,7 @@
       var zips = [];
       keep.forEach(function (r) { var z = zip5(r.zip); if (z && zips.indexOf(z) < 0) zips.push(z); });
       var near = {}, i = 0;
+      var zipsShared = prefetchZips(zips);
       function next() {
         if (i >= zips.length || S.stop) return Promise.resolve();
         var z = zips[i++];
@@ -586,7 +632,7 @@
           return res.asked ? pause(1100).then(next) : next();
         });
       }
-      return next().then(function () {
+      return zipsShared.then(next).then(function () {
         return keep.filter(function (r) {
           var z = zip5(r.zip);
           return !z || near[z] !== false;
@@ -636,7 +682,7 @@
     return (known ? Promise.resolve(addrMemo.get(q.toLowerCase())) : geocodeCensus(q).then(function (hit) {
       return hit || geocodeOSM(q);
     }).then(function (hit) {
-      if (hit) addrMemo.set(q.toLowerCase(), hit);   // a miss may be a passing failure: ask again next time
+      if (hit) rememberAddr(q.toLowerCase(), hit);   // a miss may be a passing failure: ask again next time
       return hit;
     })).then(function (hit) {
       if (!hit) return false;
@@ -650,15 +696,17 @@
      left out, the same as an address that cannot be found. */
   function geocodeAll(rows, onProgress) {
     var i = 0;
+    var ready = prefetchAddrs(rows);
     function next() {
       if (i >= rows.length || S.stop) return Promise.resolve();
       var r = rows[i++];
       if (onProgress) onProgress(i, rows.length);
+      var known = addrMemo.has(addrQuery(r).toLowerCase());   /* remembered: no lookup, no pause */
       return geocodeRow(r).then(function () {
-        return new Promise(function (go) { setTimeout(go, 250); }).then(next);
+        return known ? next() : new Promise(function (go) { setTimeout(go, 250); }).then(next);
       });
     }
-    return next();
+    return ready.then(next);
   }
 
   /* ---------------- brand directories ---------------- */
@@ -789,7 +837,7 @@
       var q = addrQuery(r), k = q.toLowerCase();
       var look = !q ? Promise.resolve(null)
         : addrMemo.has(k) ? Promise.resolve(addrMemo.get(k))
-        : geocodeCensus(q).then(function (hit) { if (hit) addrMemo.set(k, hit); return hit; });
+        : geocodeCensus(q).then(function (hit) { if (hit) rememberAddr(k, hit); return hit; });
       return look.then(function (hit) {
         done++;
         if (onProgress) onProgress(done, rows.length);
@@ -799,16 +847,17 @@
       });
     }
 
-    var lanes = [];
-    for (var L = 0; L < Math.min(XT_LANES, rows.length); L++) lanes.push(worker());
-
-    return Promise.all(lanes).then(function () {
+    return prefetchAddrs(rows).then(function () {
+      var lanes = [];
+      for (var L = 0; L < Math.min(XT_LANES, rows.length); L++) lanes.push(worker());
+      return Promise.all(lanes);
+    }).then(function () {
       var tryOsm = misses.slice(0, XT_OSM_MAX), i = 0;
       function next() {
         if (i >= tryOsm.length || S.stop) return Promise.resolve();
         var r = tryOsm[i++], q = addrQuery(r);
         return geocodeOSM(q).then(function (hit) {
-          if (hit) { addrMemo.set(q.toLowerCase(), hit); put(r, hit); }
+          if (hit) { rememberAddr(q.toLowerCase(), hit); put(r, hit); }
           return pause(1100).then(next);
         });
       }
@@ -816,8 +865,8 @@
     }).then(function () {
       if (S.stop) return { pins: 0 };
       rows.forEach(function (r) {
-        if (typeof r.lat !== 'number' && r._pin) { put(r, { lat: r._pin.lat, lng: r._pin.lng, quality: 'xtresse_pin' }); pins++; }
-        delete r._pin;
+        if (typeof r.lat !== 'number' && r._pin) { put(r, { lat: r._pin.lat, lng: r._pin.lng, quality: r._pinQ || 'xtresse_pin' }); pins++; }
+        delete r._pin; delete r._pinQ;
       });
       return { pins: pins };
     });
@@ -834,6 +883,38 @@
   function stopBtn(on) {
     var b = $('btnFindStop');
     if (b) b.classList.toggle('hide', !on);
+  }
+
+  /* A saved account found again on a website keeps what it has; only what
+     it lacks is filled in from the website: opening hours (none saved),
+     phone, and specialty when none was saved (a guess from the name gives
+     way to a directory's own label). Changed in memory at once, so the
+     list and the route use it, and saved to the account. */
+  function hasHours(h) { return !!(h && typeof h === 'object' && Object.keys(h).length); }
+  function fillBlanks(saved, web) {
+    if (!saved || !web || !saved.id) return null;
+    var patch = null;
+    function set(k, v) { (patch = patch || {})[k] = v; saved[k] = v; }
+    if (!hasHours(saved.hours) && hasHours(web.hours)) set('hours', web.hours);
+    if (!String(saved.phone || '').replace(/\D/g, '') && String(web.phone || '').replace(/\D/g, '').length >= 10) set('phone', web.phone);
+    var webSpec = (!web._specGuess && web.specialty && web.specialty.length) ? web.specialty.slice() : null;
+    if (webSpec && (!saved.specialty || !saved.specialty.length || saved._specGuess)) { set('specialty', webSpec); delete saved._specGuess; }
+    return patch;
+  }
+  function saveFills(fills) {
+    var refused = 0;
+    fills.reduce(function (pr, f) {
+      return pr.then(function () {
+        return Promise.resolve(db().from('candidates').update(f.patch).eq('id', f.id).select('id')).then(function (res) {
+          if (!res || res.error || !res.data || !res.data.length) refused++;
+        }, function () { refused++; });
+      });
+    }, Promise.resolve()).then(function () {
+      if (!refused) return;
+      var el = $('findMsg');
+      if (el) el.textContent += ' · Supabase did not allow saving the filled-in details for ' + refused +
+        ' (the candidates table needs an update policy; see the README); they are used for this search only';
+    });
   }
 
   function runSearch() {
@@ -901,6 +982,11 @@
          enough that the circles cover the line and almost all of the
          radius either side of it. Plain pages are read once. */
       var runJobs = jobs, dirPts = null;
+      /* a directory is asked around a map point (Allē takes the point
+         itself); around the start unless the day ends elsewhere */
+      jobs.forEach(function (j) {
+        if (j.templated) { j.pt = { lat: a.lat, lng: a.lng }; j.radius = radius; }
+      });
       if (way.b) {
         dirPts = wayPoints(WAY_DIR_STEP * radius, WAY_MAX_PTS);
         way.points = 0;                      /* said in the note only when a directory used them */
@@ -913,7 +999,8 @@
             var loc = (i === 0 && a.label !== 'Current location') ? a.label
               : (i === dirPts.length - 1) ? way.b.label
               : pt.lat.toFixed(4) + ',' + pt.lng.toFixed(4);
-            runJobs.push({ source: j.source, url: tpl.build({ location: loc, radius: radius }), templated: true });
+            runJobs.push({ source: j.source, url: tpl.build({ location: loc, radius: radius }), templated: true,
+                           pt: { lat: pt.lat, lng: pt.lng }, radius: radius });
           });
         });
       }
@@ -921,7 +1008,8 @@
       var siteWork = runJobs.length
         ? (msg('Reading ' + runJobs.length + ' site search' + (runJobs.length === 1 ? '' : 'es') + '…'),
            window.RP_SITES.fetchAll(runJobs, function (d, n) {
-             msg('Read ' + d + ' of ' + n + ' site searches · ' + window.RP_SITES.progress() + '…');
+             var pg = window.RP_SITES.progress();
+             msg('Read ' + d + ' of ' + n + ' site searches' + (pg ? ' · ' + pg : '') + '…');
            }))
         : Promise.resolve({ sets: [], notes: [] });
 
@@ -964,6 +1052,11 @@
         var out = both[0];
         var pro = both[1];
         var xt = both[2];
+        var via = out.via || {}, direct = (via.alle || 0) + (via.shared || 0);
+        if (direct) {
+          out.notes.push('directories read directly from Allē' +
+            (via.shared ? ' (' + via.shared + ' of ' + direct + ' search point' + (direct === 1 ? '' : 's') + ' from shared memory)' : ''));
+        }
         if (xt && xt.set) { out.sets.push(xt.set); out.notes.push(xt.note); }
         else if (xt && xt.fallback) {
           out.sets = out.sets.concat(xt.fallback.sets);
@@ -1020,7 +1113,7 @@
            "not listed": shown and marked, not hidden (see passes). */
         fetched.sets.forEach(function (set) {
           set.rows.forEach(function (r) {
-            if (!r.specialty || !r.specialty.length) r.specialty = window.RP_SITES.inferSpecialty(r.name);
+            if (!r.specialty || !r.specialty.length) { r.specialty = window.RP_SITES.inferSpecialty(r.name); r._specGuess = true; }
           });
         });
         /* Always compared with the saved list, ticked or not: a practice
@@ -1065,7 +1158,7 @@
         /* A website row with no map position cannot be measured, so it
            cannot be said to be near. It is left out (and counted), never
            listed as if it were in reach or sent to the route. */
-        var unplaced = 0;
+        var unplaced = 0, fills = [];
         (stage.merged || []).forEach(function (m) {
           if (m.match) {
             /* Already saved: the saved copy is listed (never a second, new
@@ -1075,6 +1168,8 @@
             if (item) {
               item.onlySaved = false;
               m.sources.forEach(function (src) { if (item.sources.indexOf(src) < 0) item.sources.push(src); });
+              var patch = fillBlanks(item.row, m.row);
+              if (patch) fills.push({ id: item.row.id, patch: patch });
             }
             return;
           }
@@ -1090,6 +1185,12 @@
         if (outOfReach) notes.push(outOfReach + ' website provider' + (outOfReach === 1 ? ' was' : 's were') +
                                    ' in other states or ZIP codes out of reach');
         if (unplaced) notes.push(unplaced + ' could not be located and ' + (unplaced === 1 ? 'was' : 'were') + ' left out');
+        if (fills.length) {
+          var nh = fills.filter(function (f) { return f.patch.hours; }).length;
+          notes.push(fills.length + ' saved account' + (fills.length === 1 ? '' : 's') + ' filled in from the directories' +
+                     (nh ? ' (' + nh + ' with opening hours)' : ''));
+          saveFills(fills);
+        }
         if (S.stop) notes.push('stopped early: anything not located by then was left out');
         else if (S.stopReading) notes.push('stopped reading early: the providers read by then are listed; search again to read the rest');
 
@@ -1296,7 +1397,7 @@
       if (r.flagged) notes.push(r.flagged);
       if (specUnknown(r.row)) notes.push('specialty not listed');
       if (r.copies > 1) notes.push('saved ' + r.copies + ' times; delete the extra copies in Manage');
-      (r.conflicts || []).forEach(function (c) { notes.push(c.field + ': "' + c.a + '" vs "' + c.b + '"'); });
+      (r.conflicts || []).forEach(function (c) { var t = c.field + ': "' + c.a + '" vs "' + c.b + '"'; if (notes.indexOf(t) < 0) notes.push(t); });
       td(notes.join('; '), (notes.length > 1 || shut) ? 'warn-text' : 'muted');
 
       /* Saved accounts can be deleted. A row read off a website this search
@@ -1657,7 +1758,7 @@
       if (x.r.flagged) notes.push(x.r.flagged);
       if (!(c.specialty || []).length) notes.push('specialty not listed');
       if (x.r.copies > 1) notes.push('saved ' + x.r.copies + ' times');
-      (x.r.conflicts || []).forEach(function (k) { notes.push(k.field + ': "' + k.a + '" vs "' + k.b + '"'); });
+      (x.r.conflicts || []).forEach(function (k) { var t = k.field + ': "' + k.a + '" vs "' + k.b + '"'; if (notes.indexOf(t) < 0) notes.push(t); });
       all.push([
         i + 1, c.name || '', x.status, c.street || '', c.suite || '', c.city || '', c.state || '',
         c.zip || '', c.phone || '', (c.specialty || []).join(', '),
